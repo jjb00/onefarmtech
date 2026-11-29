@@ -21,7 +21,9 @@ export type WhatsAppOrderStep =
   | "cart_review"
   | "awaiting_delivery_choice"
   | "awaiting_delivery_address"
-  | "awaiting_pickup_location";
+  | "awaiting_pickup_location"
+  | "awaiting_support_details"
+  | "waiting_for_support";
 
 function parseCart(raw: string): WhatsAppCartItem[] {
   try {

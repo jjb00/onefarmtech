@@ -16,6 +16,11 @@ function content(subject: string, lines: Array<string | null | undefined>): Emai
 }
 
 export const emailTemplates = {
+  whatsappSupport: (conversationUrl: string) => {
+    const title = "OneFarmTech: WhatsApp customer needs support";
+    const summary = "A customer asked to speak to the OneFarmTech support team on WhatsApp. Open the conversation to see their latest message and reply from the OneFarmTech number.";
+    return {subject: title, text: `${summary}\n\n${conversationUrl}`, html: `<p>${escapeHtml(summary)}</p><p><a href="${escapeHtml(conversationUrl)}">Open WhatsApp conversation</a></p>`};
+  },
   careerAcknowledgement: (name: string, role: string) => content("We received your OneFarmTech application", [
     `Hello ${name},`, `Your application for ${role} has been received. Our team will review it and contact you if your experience matches the opportunity.`, "OneFarmTech",
   ]),

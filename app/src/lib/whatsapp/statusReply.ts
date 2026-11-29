@@ -2,6 +2,7 @@ import {prisma} from "@/lib/prisma";
 import {sendWhatsAppAdminAlertTemplate, sendWhatsAppTextMessage} from "@/lib/whatsapp/provider";
 import {formatWhatsAppNaira} from "@/lib/whatsapp/productCatalogue";
 import {isPickupMethod} from "@/lib/orderStatusRules.js";
+import {mainMenuButton, supportButton, trackButton, sendWithMenuButtons} from "./menuControls";
 
 async function findLatestOrderForCustomer(customerId: string) {
   return prisma.order.findFirst({
@@ -55,8 +56,6 @@ function statusMessageForOrder(order: NonNullable<Awaited<ReturnType<typeof find
     lines.push("", `Pay here: ${pendingPayment.paymentUrl}`);
   }
 
-  lines.push("", "Reply \"help\" any time to talk to the team.");
-
   return lines.join("\n");
 }
 
@@ -71,7 +70,7 @@ export async function replyWithOrderStatus(input: {to: string; customerId: strin
   const order = await findLatestOrderForCustomer(input.customerId);
   if (!order) return {sent: false, reason: "no-recent-order" as const};
 
-  await sendWhatsAppTextMessage({to: input.to, body: statusMessageForOrder(order)});
+  await sendWithMenuButtons(input.to, statusMessageForOrder(order), [supportButton, mainMenuButton]);
   return {sent: true, reason: "status-sent" as const, orderCode: order.code};
 }
 
@@ -96,7 +95,7 @@ export async function sendPaymentConfirmationWhatsApp(order: {
   const pickup = isPickupDeliveryMethod(order.deliveryMethod);
   const nextStep = pickup
     ? "The team will confirm your pickup location and timing shortly."
-    : "The team will confirm delivery timing and any delivery fee shortly.";
+    : "The team will confirm your delivery timing shortly.";
 
   const body = [
     `Payment received for order ${order.code} ✅`,
@@ -104,11 +103,9 @@ export async function sendPaymentConfirmationWhatsApp(order: {
     "",
     `Fulfilment: ${order.fulfilmentStatus}`,
     nextStep,
-    "",
-    'Reply "menu" any time for order status or support.',
   ].join("\n");
 
-  await sendWhatsAppTextMessage({to: order.phone, body});
+  await sendWithMenuButtons(order.phone, body, [trackButton, supportButton, mainMenuButton]);
 }
 
 /**

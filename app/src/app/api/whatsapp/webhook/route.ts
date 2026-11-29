@@ -6,6 +6,8 @@ import {createDraftOrderRequestFromInboundWhatsApp} from "@/lib/whatsapp/draftOr
 import {parseWhatsAppOrderMessage} from "@/lib/whatsapp/orderParser";
 import {sendWhatsAppTextMessage} from "@/lib/whatsapp/provider";
 import {handleInteractiveOrderingMessage} from "@/lib/whatsapp/interactiveOrdering";
+import {getOrderSession} from "@/lib/whatsapp/orderSession";
+import {handleWhatsAppSupport} from "@/lib/whatsapp/supportHandoff";
 import {replyWithOrderStatus} from "@/lib/whatsapp/statusReply";
 import {recordOperationalEvent} from "@/lib/operationalEvents";
 import {
@@ -555,7 +557,7 @@ async function logInboundMessage(input: {
       },
     });
 
-    return {matched: true, customerId: customer.id, duplicate: false, recordId: record.id, recordType: "BuyerMessage"};
+    return {matched: true, customerId: customer.id, duplicate: false, recordId: record.id, recordType: "BuyerMessage" as const};
   }
 
   if (input.messageId) {
@@ -591,7 +593,7 @@ async function logInboundMessage(input: {
     },
   });
 
-  return {matched: false, customerId: null, duplicate: false, recordId: record.id, recordType: "ContactEnquiry"};
+  return {matched: false, customerId: null, duplicate: false, recordId: record.id, recordType: "ContactEnquiry" as const};
 }
 
 function deliveryStatus(status: string) {
@@ -766,6 +768,16 @@ export async function POST(request: NextRequest) {
         metadata: {messageId, messageType: message?.type || "unknown", matched: inboundLog.matched},
       });
 
+      const session = message.type === "interactive" ? undefined : await getOrderSession(from);
+      if (inboundLog.recordType && inboundLog.recordId && await handleWhatsAppSupport({
+        from, body, message, session,
+        customerId: inboundLog.customerId,
+        inbound: {recordType: inboundLog.recordType, recordId: inboundLog.recordId},
+      })) {
+        logged += 1;
+        continue;
+      }
+
       try {
         await maybeCreateComplaintFromInbound({
           from,
@@ -796,7 +808,11 @@ export async function POST(request: NextRequest) {
       // addition to the staff follow-up already logged above.
       if (["payment_follow_up", "delivery_follow_up"].includes(parsedIntent.intent)) {
         try {
-          await replyWithOrderStatus({to: from, customerId: inboundLog.customerId});
+          const statusReply = await replyWithOrderStatus({to: from, customerId: inboundLog.customerId});
+          if (statusReply.sent) {
+            logged += 1;
+            continue;
+          }
         } catch (error) {
           console.error("WhatsApp automated status reply failed", error);
         }
@@ -811,6 +827,7 @@ export async function POST(request: NextRequest) {
           message,
           customerId: inboundLog.customerId,
           profileName,
+          session,
           // Always show the main menu to a phone number with no active
           // ordering session, matching the prior chatbot's always-on
           // behaviour (it had no opt-in flag). handleInteractiveOrderingMessage
