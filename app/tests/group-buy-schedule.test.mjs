@@ -55,23 +55,17 @@ test("window progress reflects real elapsed time in the Sunday-to-Thursday windo
   assert.equal(groupBuyWindowProgress(closingDate, new Date("2026-08-20T00:00:00.000Z")), 100);
 });
 
-test("the group-buy card doesn't show a live 0% bar or 0 buyer places when there's no paid activity yet", () => {
-  // A visible "0%" progress bar and "0 buyer places" reads as failure to a
-  // first-time visitor, not FOMO. It also must not name a specific
-  // product/price -- that's a per-window business decision, not something
-  // to bake into the homepage as if settled.
+test("the group-buy card shows elapsed time only and never reads or shows paid capacity", () => {
   const homepage = read("src/app/page.tsx");
-  assert.match(homepage, /activity\.buyerPlaces > 0/);
-  assert.doesNotMatch(homepage, /featuredItem/);
-  assert.match(homepage, /This week&rsquo;s group buy/);
-  // The gamified bar shown before any real reservation exists must be
-  // driven by real elapsed window time, not a fabricated demand number.
-  assert.match(homepage, /windowProgress/);
+  assert.doesNotMatch(homepage, /buyerPlaces|paid capacity|reservedQuantity|targetQuantity|reservations:/i);
+  assert.match(homepage, /Time elapsed/);
+  assert.match(homepage, /groupBuyWindowProgress\(groupBuyDeadline\)/);
+  assert.match(homepage, /closingDate: \{gt: new Date\(\)\}/);
 });
 
 test("the empty group-buy prompt uses clear buyer-facing language", () => {
   const homepage = read("src/app/page.tsx");
-  assert.match(homepage, /Join this week&rsquo;s buy group before it closes\./);
+  assert.match(homepage, /Join this week’s buy group before it closes\./);
   assert.doesNotMatch(homepage, /Be the first to join this week&rsquo;s group/);
 });
 
@@ -100,7 +94,7 @@ test("vercel.json schedules both the open and close crons a week apart, open bef
 
 test("the homepage renders a live countdown in both the open and closed states", () => {
   const homepage = read("src/app/page.tsx");
-  assert.match(homepage, /GroupBuyCountdown targetIso=\{activity\.closingDate\}/);
+  assert.match(homepage, /GroupBuyCountdown targetIso=\{groupBuyDeadline\.toISOString\(\)\}/);
   assert.match(homepage, /GroupBuyCountdown targetIso=\{nextGroupBuyOpenTime\(\)\.toISOString\(\)\}/);
 });
 
@@ -111,12 +105,6 @@ test("the 'opens in' countdown is not gated behind whether a group buy has ever 
   // The weekly cron doesn't care whether a group buy has ever been
   // created, so the countdown shouldn't either.
   const homepage = read("src/app/page.tsx");
-  const inactiveBranch = homepage.slice(homepage.indexOf('mt-7 rounded-2xl border border-white/10 bg-white/5 p-5"'));
-  const countdownIndex = inactiveBranch.indexOf("GroupBuyCountdown");
-  const hasRunBeforeIndex = inactiveBranch.indexOf("!activity.hasRunBefore");
-  assert.ok(countdownIndex > -1, "countdown is present in the inactive-state branch");
-  assert.ok(
-    hasRunBeforeIndex === -1 || countdownIndex < hasRunBeforeIndex,
-    "GroupBuyCountdown must render unconditionally, before any hasRunBefore check -- not nested inside it",
-  );
+  assert.match(homepage, /GroupBuyCountdown targetIso=\{nextGroupBuyOpenTime\(\)\.toISOString\(\)\} label="Opens in"/);
+  assert.doesNotMatch(homepage, /hasRunBefore/);
 });

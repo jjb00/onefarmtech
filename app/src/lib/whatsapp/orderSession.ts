@@ -8,6 +8,7 @@ export const SESSION_TTL_MS = 30 * 60 * 1000; // 30 minutes
 export type WhatsAppCartItem = {
   productId: string;
   name: string;
+  grade?: string;
   unit: string;
   unitPrice: number;
   quantity: number;
@@ -19,6 +20,7 @@ export type WhatsAppOrderStep =
   | "awaiting_quantity"
   | "cart_review"
   | "awaiting_delivery_choice"
+  | "awaiting_delivery_address"
   | "awaiting_pickup_location";
 
 function parseCart(raw: string): WhatsAppCartItem[] {
@@ -79,18 +81,6 @@ export async function upsertOrderSession(input: {
   });
 
   return {...session, cart};
-}
-
-export async function addToCart(phone: string, item: WhatsAppCartItem) {
-  const session = await getOrderSession(phone);
-  const cart = session?.cart || [];
-  const existingLine = cart.find((line) => line.productId === item.productId);
-
-  const nextCart = existingLine
-    ? cart.map((line) => (line.productId === item.productId ? {...line, quantity: line.quantity + item.quantity} : line))
-    : [...cart, item];
-
-  return upsertOrderSession({phone, step: "cart_review", cart: nextCart, customerId: session?.customerId});
 }
 
 export async function clearOrderSession(phone: string) {

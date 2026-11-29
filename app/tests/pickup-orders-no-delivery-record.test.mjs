@@ -10,7 +10,8 @@ test("neither order-creation path creates a Delivery record for pickup orders", 
   const adminOrder = read("src/actions/createAdminRecords.ts");
 
   assert.match(botCheckout, /import \{initialFulfilmentStatus, isPickupMethod\} from "@\/lib\/orderStatusRules\.js"/);
-  assert.match(botCheckout, /if \(!isPickupMethod\(delivery\.method\)\) \{[\s\S]{0,80}await prisma\.delivery\.create/);
+  assert.match(botCheckout, /if \(!isPickupMethod\(delivery\.method\)\) throw/);
+  assert.doesNotMatch(botCheckout, /prisma\.delivery\.create/);
 
   assert.match(adminOrder, /if \(!isPickupMethod\(deliveryMethod\)\) \{[\s\S]{0,120}await prisma\.delivery\.create/);
 });

@@ -13,104 +13,31 @@ import {nextGroupBuyOpenTime, groupBuyWindowProgress} from "@/lib/groupBuySchedu
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-// One consistent "not open right now" state regardless of whether a group
-// buy has ever existed before -- the weekly schedule runs on its own either
-// way, so there's no real difference for a visitor between the two cases.
-// The copy used to differ between them, and the "never happened yet"
-// wording read like an unlaunched feature rather than a live weekly cycle.
-const notOpenRightNow = {
-  status: "Closed",
-  progress: 0,
-  windowProgress: 0,
-  activeGroupBuyCount: 0,
-  buyerPlaces: 0,
-  closingDate: null as string | null,
-};
-
-async function getHomepageActivity() {
+async function getOpenGroupBuyDeadline() {
   try {
-    const activeGroupBuys = await prisma.groupBuy.findMany({
+    const groupBuy = await prisma.groupBuy.findFirst({
       where: {
-        status: {
-          in: ["Open", "Minimum met", "Fully reserved"],
-        },
+        status: {in: ["Open", "Minimum met", "Fully reserved"]},
+        closingDate: {gt: new Date()},
       },
-      select: {
-        targetQuantity: true,
-        closingDate: true,
-        reservations: {
-          where: {
-            paymentStatus: {
-              in: ["Paid", "Fully paid", "Approved"],
-            },
-          },
-          select: {
-            quantity: true,
-          },
-        },
-      },
+      orderBy: {closingDate: "asc"},
+      select: {closingDate: true},
     });
-
-    if (!activeGroupBuys.length) {
-      return notOpenRightNow;
-    }
-
-    const targetQuantity = activeGroupBuys.reduce(
-      (sum, groupBuy) => sum + groupBuy.targetQuantity,
-      0,
-    );
-    const reservedQuantity = activeGroupBuys.reduce(
-      (sum, groupBuy) =>
-        sum +
-        groupBuy.reservations.reduce(
-          (reservationSum, reservation) =>
-            reservationSum + reservation.quantity,
-          0,
-        ),
-      0,
-    );
-    const buyerPlaces = activeGroupBuys.reduce(
-      (sum, groupBuy) => sum + groupBuy.reservations.length,
-      0,
-    );
-    const closingDates = activeGroupBuys
-      .map((groupBuy) => groupBuy.closingDate)
-      .filter((date): date is Date => Boolean(date));
-    const earliestClosingDate = closingDates.length
-      ? new Date(Math.min(...closingDates.map((date) => date.getTime())))
-      : null;
-    return {
-      status: "Open",
-      progress:
-        targetQuantity > 0
-          ? Math.min(
-              100,
-              Math.round((reservedQuantity / targetQuantity) * 100),
-            )
-          : 0,
-      // Real elapsed-time-in-window percentage -- not a demand/capacity
-      // claim, just how far through the Sunday-to-Thursday window we are.
-      // Used as the moving bar in the zero-reservation state so there's
-      // something honest to animate before any real "paid capacity"
-      // number exists.
-      windowProgress: earliestClosingDate ? groupBuyWindowProgress(earliestClosingDate) : 0,
-      activeGroupBuyCount: activeGroupBuys.length,
-      buyerPlaces,
-      closingDate: earliestClosingDate ? earliestClosingDate.toISOString() : null,
-    };
+    return groupBuy?.closingDate || null;
   } catch (error) {
     console.error("Homepage activity unavailable", {
       route: "/",
       error: error instanceof Error ? error.message : "unknown",
     });
-    return notOpenRightNow;
+    return null;
   }
 }
 
 export const metadata = publicPageMetadata("/");
 
 export default async function HomePage() {
-  const activity = await getHomepageActivity();
+  const groupBuyDeadline = await getOpenGroupBuyDeadline();
+  const windowProgress = groupBuyDeadline ? groupBuyWindowProgress(groupBuyDeadline) : 0;
 
   return (
     <main className="min-h-screen bg-[#fbfff8] text-[#101712]">
@@ -231,83 +158,34 @@ better prices, quality and reliability.
                         Group buying
                       </p>
                       <h2 className="mt-2 text-3xl font-black">
-                        {activity.activeGroupBuyCount
-                          ? "Buyer groups are active"
+                        {groupBuyDeadline
+                          ? "This week’s group-buy window is open"
                           : "Next group-buy window opens Sunday"}
                       </h2>
                       <p className="mt-2 text-sm leading-6 text-white/60">
-                        {activity.activeGroupBuyCount
-                          ? "Live activity based on confirmed paid reservations."
+                        {groupBuyDeadline
+                          ? "Join this week’s buy group before it closes."
                           : "The weekly window is currently closed. It runs Sunday 8pm to Thursday 10pm WAT, with delivery Friday and Saturday."}
                       </p>
                     </div>
                     <span className="shrink-0 whitespace-nowrap rounded-full bg-[#1f7a3f] px-3 py-1 text-xs font-black text-white">
-                      {activity.status}
+                      {groupBuyDeadline ? "Open" : "Closed"}
                     </span>
                   </div>
 
-                  {activity.activeGroupBuyCount ? (
-                    <>
-                      <div className="mt-7">
-                        {activity.closingDate ? (
-                          <GroupBuyCountdown targetIso={activity.closingDate} label="Closes in" />
-                        ) : null}
-                      </div>
-
-                      {activity.buyerPlaces > 0 ? (
-                        // Real paid activity exists -- this is genuine social
-                        // proof worth showing, not a fabricated number.
-                        <>
-                          <div className="mt-6">
-                            <div className="flex items-center justify-between text-sm font-bold text-white/70">
-                              <span>Paid capacity reserved</span>
-                              <span>{activity.progress}%</span>
-                            </div>
-                            <div className="mt-2 h-4 overflow-hidden rounded-full bg-white/10">
-                              <div
-                                className="oft-progress-stripe oft-soft-pulse h-full rounded-full bg-[#F2B84B]"
-                                style={{width: `${activity.progress}%`}}
-                              />
-                            </div>
-                          </div>
-                          <div className="mt-6 grid grid-cols-2 gap-3">
-                            <LiveMetric
-                              label="buyer places"
-                              value={String(activity.buyerPlaces)}
-                            />
-                            <LiveMetric
-                              label="active groups"
-                              value={String(activity.activeGroupBuyCount)}
-                            />
-                          </div>
-                        </>
-                      ) : (
-                        // No paid reservations yet -- a live "0%" bar and
-                        // "0 buyer places" read as failure, not FOMO. This
-                        // doesn't name a specific product/price -- that's a
-                        // per-window business decision, not something the
-                        // homepage should bake in as if it were settled.
-                        <div className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-5">
-                          <p className="text-xs font-black uppercase tracking-[0.18em] text-white/50">
-                            This week&rsquo;s group buy
-                          </p>
-                          <p className="mt-2 text-sm leading-6 text-white/70">
-                            Join this week&rsquo;s buy group before it closes.
-                          </p>
-                          <div className="mt-4">
-                            <div className="flex items-center justify-end text-sm font-bold text-white/70">
-                              <span>{activity.windowProgress}%</span>
-                            </div>
-                            <div className="mt-2 h-4 overflow-hidden rounded-full bg-white/10">
-                              <div
-                                className="oft-progress-stripe oft-soft-pulse h-full rounded-full bg-[#F2B84B]"
-                                style={{width: `${activity.windowProgress}%`}}
-                              />
-                            </div>
-                          </div>
+                  {groupBuyDeadline ? (
+                    <div className="mt-7">
+                      <GroupBuyCountdown targetIso={groupBuyDeadline.toISOString()} label="Closes in" />
+                      <div className="mt-5">
+                        <div className="flex items-center justify-between text-sm font-bold text-white/70">
+                          <span>Time elapsed</span>
+                          <span>{windowProgress}%</span>
                         </div>
-                      )}
-                    </>
+                        <div className="mt-2 h-4 overflow-hidden rounded-full bg-white/10" aria-hidden="true">
+                          <div className="oft-progress-stripe h-full rounded-full bg-[#F2B84B]" style={{width: `${windowProgress}%`}} />
+                        </div>
+                      </div>
+                    </div>
                   ) : (
                     <div className="mt-7 rounded-2xl border border-white/10 bg-white/5 p-5">
                       {/* The weekly open/close schedule runs on its own regardless of
@@ -318,12 +196,6 @@ better prices, quality and reliability.
                       <p className="mt-3 text-sm leading-6 text-white/70">
                         Group buying works best when a few buyers combine an order — families, neighbours, offices, churches. Be the one who starts it.
                       </p>
-                      <Link
-                        href="/group-buy-request"
-                        className="mt-3 inline-flex items-center gap-1 text-sm font-black text-[#F2B84B] hover:underline"
-                      >
-                        Propose a group buy →
-                      </Link>
                     </div>
                   )}
                 </div>
@@ -342,7 +214,7 @@ better prices, quality and reliability.
                   href={buildWhatsAppLink(encodeURIComponent("Hello OneFarmTech, I want to join or create a group buy."))}
                   className="oft-button-pop inline-flex items-center justify-center rounded-full bg-[#F2B84B] px-6 py-3 text-sm font-black text-[#101712] shadow-[0_18px_44px_rgba(242,184,75,0.32)] hover:bg-[#e4a833]"
                 >
-                  Join group buying
+                  {groupBuyDeadline ? "Join group buying" : "Ask about group buying"}
                 </a>
                 <Link
                   href="/order"
@@ -365,14 +237,5 @@ better prices, quality and reliability.
 
       <PublicFooter />
     </main>
-  );
-}
-
-function LiveMetric({label, value}: {label: string; value: string}) {
-  return (
-    <div className="rounded-2xl bg-white/10 p-4">
-      <p className="text-2xl font-black text-[#F2B84B]">{value}</p>
-      <p className="mt-1 text-xs font-bold leading-5 text-white/65">{label}</p>
-    </div>
   );
 }

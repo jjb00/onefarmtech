@@ -810,6 +810,7 @@ export async function POST(request: NextRequest) {
           body,
           message,
           customerId: inboundLog.customerId,
+          profileName,
           // Always show the main menu to a phone number with no active
           // ordering session, matching the prior chatbot's always-on
           // behaviour (it had no opt-in flag). handleInteractiveOrderingMessage

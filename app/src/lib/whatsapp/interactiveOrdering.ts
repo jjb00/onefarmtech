@@ -2,8 +2,9 @@ import * as Sentry from "@sentry/nextjs";
 import {prisma} from "@/lib/prisma";
 import {sendWhatsAppButtonsMessage, sendWhatsAppListMessage, sendWhatsAppTextMessage} from "@/lib/whatsapp/provider";
 import {formatWhatsAppNaira, isProductAvailableForWhatsApp} from "@/lib/whatsapp/productCatalogue";
+import {looksLikeBasketList, matchesBasketName, MAX_BASKET_LINES, MAX_BASKET_QUANTITY, parseBasketList, parseBasketQuantity} from "@/lib/whatsapp/basketInput";
+import {deliveryAddressFromMessage, queueWhatsAppDeliveryQuote} from "@/lib/whatsapp/deliveryQuote";
 import {
-  addToCart,
   cartTotal,
   clearOrderSession,
   getOrderSession,
@@ -17,7 +18,8 @@ import {replyWithOrderStatus} from "@/lib/whatsapp/statusReply";
 import {createPaymentCheckout} from "@/lib/payments/provider";
 import {initialisePayment, PaymentInitializationError} from "@/lib/payments/paymentInitialization.js";
 
-const RESET_KEYWORDS = /^(hi|hello|hey|menu|start|restart|good morning|good afternoon|good evening)\b/i;
+const RESET_KEYWORDS = /^(hi|hello|hey|menu|start|restart|good morning|good afternoon|good evening)[!.]?$/i;
+const BASKET_EXAMPLE = 'For example: 2 bags of onions and 3 kg of tomatoes.';
 
 const MENU_BUTTONS = [
   {id: "menu_browse", title: "Browse & Order"},
@@ -33,15 +35,16 @@ async function sendMainMenu(to: string) {
   });
 }
 
-async function sendProductList(to: string) {
+async function getOrderableProducts() {
   const products = await prisma.product.findMany({
     where: {status: "Active"},
-    orderBy: [{category: "asc"}, {name: "asc"}],
+    orderBy: [{category: "asc"}, {name: "asc"}, {unit: "asc"}, {id: "asc"}],
   });
-  // Filter for priced/available items before capping the list -- limiting
-  // the DB query itself (take: 10) cut off the catalogue alphabetically
-  // before most priced products were ever reached.
-  const available = products.filter(isProductAvailableForWhatsApp).slice(0, 10);
+  return products.filter(isProductAvailableForWhatsApp);
+}
+
+async function sendProductList(to: string, requestedPage = 0) {
+  const available = await getOrderableProducts();
 
   if (!available.length) {
     await sendWhatsAppTextMessage({
@@ -51,19 +54,26 @@ async function sendProductList(to: string) {
     return;
   }
 
+  const pageSize = available.length > 10 ? 8 : 10;
+  const pageCount = Math.ceil(available.length / pageSize);
+  const page = Math.max(0, Math.min(requestedPage, pageCount - 1));
+  const rows = available.slice(page * pageSize, (page + 1) * pageSize).map((product) => ({
+    id: `product_${product.id}`,
+    title: product.name,
+    description: `${formatWhatsAppNaira(product.basePrice)} / ${product.unit}${product.grade !== "Standard" ? ` · ${product.grade}` : ""}`,
+  }));
+  if (page > 0) rows.push({id: `catalog_page_${page - 1}`, title: "Previous page", description: `Page ${page} of ${pageCount}`});
+  if (page + 1 < pageCount) rows.push({id: `catalog_page_${page + 1}`, title: "Next page", description: `Page ${page + 2} of ${pageCount}`});
+
   await sendWhatsAppListMessage({
     to,
     header: "Today's produce",
-    body: "Pick an item to add to your order.",
+    body: `Pick an item, or reply with several products and their quantities in one message. ${BASKET_EXAMPLE}`,
     buttonLabel: "View items",
     sections: [
       {
-        title: "Available now",
-        rows: available.map((product) => ({
-          id: `product_${product.id}`,
-          title: product.name,
-          description: `${formatWhatsAppNaira(product.basePrice)} / ${product.unit}`,
-        })),
+        title: pageCount > 1 ? `Produce · ${page + 1} of ${pageCount}` : "Available now",
+        rows,
       },
     ],
   });
@@ -71,22 +81,89 @@ async function sendProductList(to: string) {
 
 function cartSummary(cart: WhatsAppCartItem[]) {
   const lines = cart.map(
-    (item) => `${item.quantity} ${item.unit} ${item.name} — ${formatWhatsAppNaira(item.unitPrice * item.quantity)}`,
+    (item) => `${item.quantity} ${item.unit} ${cartItemName(item)} — ${formatWhatsAppNaira(item.unitPrice * item.quantity)}`,
   );
-  lines.push("", `Total: ${formatWhatsAppNaira(cartTotal(cart))}`);
+  lines.push("", `Items subtotal: ${formatWhatsAppNaira(cartTotal(cart))}`);
   return lines.join("\n");
 }
 
 async function sendCartReview(to: string, cart: WhatsAppCartItem[]) {
+  if (!cart.length) {
+    await sendWhatsAppTextMessage({to, body: `Your basket is empty. Reply with the items you need. ${BASKET_EXAMPLE}`});
+    return;
+  }
+
+  const summary = `Your basket:\n\n${cartSummary(cart)}`;
+  if (summary.length > 1024) {
+    await sendWhatsAppTextMessage({to, body: summary});
+  }
+
   await sendWhatsAppButtonsMessage({
     to,
-    body: `Your order so far:\n\n${cartSummary(cart)}`,
+    body: summary.length > 1024 ? "Review your basket above, then choose what to do next." : summary,
     buttons: [
       {id: "cart_checkout", title: "Checkout"},
-      {id: "cart_add_more", title: "Add another item"},
-      {id: "cart_cancel", title: "Cancel order"},
+      {id: "cart_add_more", title: "Add items"},
+      {id: "cart_edit", title: "Edit basket"},
     ],
   });
+}
+
+function cartItemName(item: WhatsAppCartItem) {
+  return item.grade && item.grade !== "Standard" ? `${item.grade} ${item.name}` : item.name;
+}
+
+function makeCartItem(product: {id: string; name: string; unit: string; grade: string; basePrice: number; stockType: string}, quantity: number): WhatsAppCartItem {
+  return {productId: product.id, name: product.name, grade: product.grade, unit: product.unit, unitPrice: product.basePrice, quantity, stockType: product.stockType};
+}
+
+function cartIsWithinLimits(cart: WhatsAppCartItem[]) {
+  return cart.length <= MAX_BASKET_LINES && cart.every((item) => item.quantity <= MAX_BASKET_QUANTITY) && cartTotal(cart) <= 2_000_000_000;
+}
+
+async function applyBasketItems(input: {from: string; customerId: string | null; cart: WhatsAppCartItem[]; items: WhatsAppCartItem[]; replace?: boolean}) {
+  const next = new Map(input.cart.map((item) => [item.productId, item]));
+  for (const item of input.items) {
+    next.set(item.productId, {...item, quantity: item.quantity + (input.replace ? 0 : next.get(item.productId)?.quantity || 0)});
+  }
+  const cart = [...next.values()];
+  if (!cartIsWithinLimits(cart)) {
+    await sendWhatsAppTextMessage({to: input.from, body: "This basket is too large for automated checkout. No changes were made. Please send a smaller basket or ask the team for a bulk quote."});
+    return;
+  }
+  await upsertOrderSession({phone: input.from, step: "cart_review", cart, customerId: input.customerId});
+  await sendCartReview(input.from, cart);
+}
+
+async function confirmCurrentBasket(from: string, customerId: string | null, cart: WhatsAppCartItem[]) {
+  if (!cart.length) {
+    await sendWhatsAppTextMessage({to: from, body: 'Your basket is empty. Reply "menu" to start an order.'});
+    return false;
+  }
+  const products = await prisma.product.findMany({where: {id: {in: cart.map((item) => item.productId)}}});
+  const available = new Map(products.filter(isProductAvailableForWhatsApp).map((product) => [product.id, product]));
+  const missing = cart.filter((item) => !available.has(item.productId));
+  if (missing.length) {
+    await sendWhatsAppTextMessage({to: from, body: `These items are no longer available to order: ${missing.map((item) => item.name).join(", ")}. Reply “remove item name” to remove them before checkout.`});
+    return false;
+  }
+  const current = cart.map((item) => makeCartItem(available.get(item.productId)!, item.quantity));
+  if (!cartIsWithinLimits(current)) {
+    await sendWhatsAppTextMessage({to: from, body: "This basket is too large for automated checkout. Please reduce it or ask the team for a bulk quote."});
+    return false;
+  }
+  if (cart.some((item, index) => item.unit !== current[index].unit)) {
+    await sendWhatsAppTextMessage({to: from, body: "A product’s selling unit has changed. Please remove it and add it again from the catalogue before checkout."});
+    return false;
+  }
+  if (cart.some((item, index) => item.unitPrice !== current[index].unitPrice || item.name !== current[index].name ||
+    (item.grade || "Standard") !== current[index].grade || item.stockType !== current[index].stockType)) {
+    await upsertOrderSession({phone: from, step: "cart_review", cart: current, customerId});
+    await sendWhatsAppTextMessage({to: from, body: "One or more item details changed. Please review the updated basket before continuing."});
+    await sendCartReview(from, current);
+    return false;
+  }
+  return true;
 }
 
 const DELIVERY_CHOICE_BUTTONS = [
@@ -147,14 +224,15 @@ async function nextOrderCode() {
   return `OFT-${String(count + 1).padStart(5, "0")}`;
 }
 
-async function checkout(input: {
+async function checkoutPickup(input: {
   to: string;
   from: string;
   customerId: string | null;
   cart: WhatsAppCartItem[];
-  delivery: {method: string; pickupLocationId?: string | null; fee?: number; area?: string | null};
+  delivery: {method: string; fee?: number};
 }) {
   const {cart, delivery} = input;
+  if (!isPickupMethod(delivery.method)) throw new Error("Courier orders require a delivery quote before checkout.");
 
   if (!cart.length) {
     await sendWhatsAppTextMessage({to: input.to, body: 'Your cart is empty. Reply "menu" to start an order.'});
@@ -189,7 +267,7 @@ async function checkout(input: {
         create: cart.map((item) => ({
           productId: item.productId,
           name: item.name,
-          grade: "Standard",
+          grade: item.grade || "Standard",
           quantity: item.quantity,
           unit: item.unit,
           unitPrice: item.unitPrice,
@@ -198,25 +276,6 @@ async function checkout(input: {
       },
     },
   });
-
-  // Pickup orders have no driver to assign and nothing ever advances a
-  // Delivery record's status for them -- creating one unconditionally left
-  // a "Pending assignment" delivery permanently attached to every pickup
-  // order, which then leaked into the WhatsApp order-status reply even
-  // after the buyer had actually picked up.
-  if (!isPickupMethod(delivery.method)) {
-    await prisma.delivery.create({
-      data: {
-        orderId: order.id,
-        customerId: input.customerId,
-        deliveryPartnerId: null,
-        deliveryMethod: delivery.method,
-        deliveryFee,
-        deliveryArea: delivery.area || null,
-        status: "Pending assignment",
-      },
-    });
-  }
 
   const reference = `PAY-${order.code}-${Date.now().toString(36).toUpperCase()}`;
 
@@ -306,6 +365,7 @@ export async function handleInteractiveOrderingMessage(input: {
   body: string;
   message: {type?: string; interactive?: {button_reply?: {id?: string}; list_reply?: {id?: string}}};
   customerId: string | null;
+  profileName?: string | null;
   triggerMenu: boolean;
 }): Promise<{handled: boolean}> {
   const {from, message, customerId} = input;
@@ -316,9 +376,18 @@ export async function handleInteractiveOrderingMessage(input: {
       : null;
 
   if (interactiveReplyId) {
-    if (interactiveReplyId === "menu_browse" || interactiveReplyId === "cart_add_more") {
-      await sendProductList(from);
+    const cataloguePage = interactiveReplyId.match(/^catalog_page_(\d{1,5})$/);
+    if (interactiveReplyId === "menu_browse" || interactiveReplyId === "cart_add_more" || cataloguePage) {
+      await getOrderSession(from);
       await upsertOrderSession({phone: from, step: "browsing", customerId});
+      await sendProductList(from, cataloguePage ? Number(cataloguePage[1]) : 0);
+      return {handled: true};
+    }
+
+    if (interactiveReplyId === "cart_edit") {
+      const session = await getOrderSession(from);
+      await upsertOrderSession({phone: from, step: "cart_review", cart: session?.cart || [], customerId});
+      await sendWhatsAppTextMessage({to: from, body: "Reply “set 2 bags of onions” to change a quantity, “remove onions” to remove an item, or “cancel basket” to clear the basket. You can then reply “basket” to review it."});
       return {handled: true};
     }
 
@@ -364,12 +433,13 @@ export async function handleInteractiveOrderingMessage(input: {
       const productId = interactiveReplyId.slice("product_".length);
       const product = await prisma.product.findUnique({where: {id: productId}});
 
-      if (!product) {
+      if (!product || !isProductAvailableForWhatsApp(product)) {
         await sendWhatsAppTextMessage({to: from, body: 'That item is no longer available. Reply "menu" to see current options.'});
         return {handled: true};
       }
 
-      await upsertOrderSession({phone: from, step: "awaiting_quantity", pendingProductId: product.id, customerId});
+      const session = await getOrderSession(from);
+      await upsertOrderSession({phone: from, step: "awaiting_quantity", cart: session?.cart || [], pendingProductId: product.id, customerId});
       await sendWhatsAppTextMessage({
         to: from,
         body: `How many ${product.unit} of ${product.name} would you like? Just reply with a number.`,
@@ -379,25 +449,28 @@ export async function handleInteractiveOrderingMessage(input: {
 
     if (interactiveReplyId === "cart_checkout") {
       const session = await getOrderSession(from);
-      if (!session?.cart?.length) {
-        await sendWhatsAppTextMessage({to: from, body: 'Your cart is empty. Reply "menu" to start an order.'});
-        return {handled: true};
-      }
+      if (!await confirmCurrentBasket(from, customerId, session?.cart || [])) return {handled: true};
       await upsertOrderSession({phone: from, step: "awaiting_delivery_choice", customerId});
       await sendDeliveryChoice(from);
       return {handled: true};
     }
 
-    if (interactiveReplyId === "delivery_courier" || interactiveReplyId === "delivery_self") {
+    if (DELIVERY_CHOICE_BUTTONS.some((button) => button.id === interactiveReplyId)) {
       const session = await getOrderSession(from);
-      const method = interactiveReplyId === "delivery_courier" ? "OneFarmTech arranged" : "Self-arranged pickup";
-      await checkout({to: from, from, customerId, cart: session?.cart || [], delivery: {method}});
-      return {handled: true};
-    }
+      if (session?.step !== "awaiting_delivery_choice" || !session.cart.length) {
+        await sendCartReview(from, session?.cart || []);
+        return {handled: true};
+      }
 
-    if (interactiveReplyId === "delivery_pickup") {
-      await upsertOrderSession({phone: from, step: "awaiting_pickup_location", customerId});
-      await sendPickupLocationList(from);
+      if (interactiveReplyId === "delivery_courier") {
+        await upsertOrderSession({phone: from, step: "awaiting_delivery_address", customerId});
+        await sendWhatsAppTextMessage({to: from, body: "Please reply with your delivery address, including the street, area and city. The team will confirm availability and the delivery fee before sending a payment link."});
+      } else if (interactiveReplyId === "delivery_pickup") {
+        await upsertOrderSession({phone: from, step: "awaiting_pickup_location", customerId});
+        await sendPickupLocationList(from);
+      } else if (await confirmCurrentBasket(from, customerId, session.cart)) {
+        await checkoutPickup({to: from, from, customerId, cart: session.cart, delivery: {method: "Self-arranged pickup"}});
+      }
       return {handled: true};
     }
 
@@ -411,16 +484,19 @@ export async function handleInteractiveOrderingMessage(input: {
       }
 
       const session = await getOrderSession(from);
-      await checkout({
+      if (session?.step !== "awaiting_pickup_location") {
+        await sendCartReview(from, session?.cart || []);
+        return {handled: true};
+      }
+      if (!await confirmCurrentBasket(from, customerId, session.cart)) return {handled: true};
+      await checkoutPickup({
         to: from,
         from,
         customerId,
-        cart: session?.cart || [],
+        cart: session.cart,
         delivery: {
           method: `Pickup — ${location.name} (${location.area})`,
-          pickupLocationId: location.id,
           fee: location.fee,
-          area: location.area,
         },
       });
       return {handled: true};
@@ -439,40 +515,96 @@ export async function handleInteractiveOrderingMessage(input: {
   // unwanted step (empty cart, unavailable item, cancelled order). A
   // greeting or reset word must win over whatever step an old session is
   // parked on, or that promise is a dead end and the bot looks broken.
-  if (RESET_KEYWORDS.test(String(input.body || "").trim())) {
-    await clearOrderSession(from);
+  const body = String(input.body || "").trim();
+  if (RESET_KEYWORDS.test(body)) {
+    if (/^restart[!.]?$/i.test(body)) await clearOrderSession(from);
     await sendMainMenu(from);
     return {handled: true};
   }
 
   const session = await getOrderSession(from);
+  const cart = session?.cart || [];
+  if (/^cancel basket[!.]?$/i.test(body)) {
+    await clearOrderSession(from);
+    await sendWhatsAppTextMessage({to: from, body: 'Basket cleared. Reply "menu" to start again.'});
+    return {handled: true};
+  }
+  if (/^(?:view )?basket[!.]?$/i.test(body)) {
+    await sendCartReview(from, cart);
+    return {handled: true};
+  }
+  const removeMatch = body.match(/^remove\s+(.+)$/i);
+  if (session && removeMatch) {
+    const matching = cart.filter((item) =>
+      [item.name, cartItemName(item), `${item.unit} ${item.name}`, `${item.unit} ${cartItemName(item)}`]
+        .some((name) => matchesBasketName(name, removeMatch[1])),
+    );
+    if (matching.length !== 1) {
+      await sendWhatsAppTextMessage({to: from, body: matching.length ? "More than one item matches. Include the unit or grade, for example “remove bag onions”." : "I couldn't find that item in your basket. Reply “basket” to see what's there."});
+      return {handled: true};
+    }
+    const next = cart.filter((item) => item.productId !== matching[0].productId);
+    await upsertOrderSession({phone: from, step: "cart_review", cart: next, customerId});
+    await sendCartReview(from, next);
+    return {handled: true};
+  }
+
+  const setMatch = body.match(/^set\s+(.+)$/i);
+  if (session?.step === "awaiting_delivery_address" && cart.length && body && !setMatch && (!message.type || message.type === "text")) {
+    const address = deliveryAddressFromMessage(body);
+    if (!address || (looksLikeBasketList(body) && /\b\d+\s*(?:kg|bags?|baskets?|pieces?)\b/i.test(body))) {
+      await sendWhatsAppTextMessage({to: from, body: "Please send your delivery address as text, including the street, area and city."});
+      return {handled: true};
+    }
+    if (!await confirmCurrentBasket(from, customerId, cart)) return {handled: true};
+    const customer = customerId ? await prisma.customer.findUnique({where: {id: customerId}, select: {name: true, buyerType: true}}) : null;
+    const request = await queueWhatsAppDeliveryQuote(prisma, {
+      sessionId: session.id,
+      sessionUpdatedAt: session.updatedAt,
+      buyerName: customer?.name || input.profileName || "WhatsApp buyer",
+      buyerType: customer?.buyerType || "WhatsApp buyer",
+      phone: from,
+      address,
+      items: cart.map((item) => `${item.quantity} ${item.unit} ${cartItemName(item)}`).join("\n"),
+    });
+    if (request) {
+      await sendWhatsAppTextMessage({to: from, body: `Your delivery request is with the team.\n\n${cartSummary(cart)}\n\nThe delivery fee is pending. We’ll confirm availability and the full total before sending a payment link.`})
+        .catch((error: unknown) => Sentry.captureException(error, {tags: {component: "whatsapp-delivery-quote-reply"}, extra: {requestId: request.id}}));
+    }
+    return {handled: true};
+  }
+
+  if (((session && setMatch) || looksLikeBasketList(body)) && !/^\d+$/.test(body) && (!message.type || message.type === "text")) {
+    const requested = parseBasketList(setMatch?.[1] || body, await getOrderableProducts());
+    if (requested.issues.length) {
+      await sendWhatsAppTextMessage({to: from, body: `${requested.issues.slice(0, 4).join("\n")}\n\nNothing was added. ${BASKET_EXAMPLE}`});
+      return {handled: true};
+    }
+    if (setMatch && (requested.items.length !== 1 || !cart.some((item) => item.productId === requested.items[0].product.id))) {
+      await sendWhatsAppTextMessage({to: from, body: "To change a quantity, use “set” with one item already in your basket. Reply “basket” to see your items."});
+      return {handled: true};
+    }
+    await applyBasketItems({from, customerId, cart, items: requested.items.map(({product, quantity}) => makeCartItem(product, quantity)), replace: Boolean(setMatch)});
+    return {handled: true};
+  }
 
   if (session?.step === "awaiting_quantity" && session.pendingProductId) {
-    const quantity = parseInt(String(input.body || "").replace(/[^\d]/g, ""), 10);
+    const quantity = parseBasketQuantity(body);
 
-    if (!Number.isFinite(quantity) || quantity <= 0) {
-      await sendWhatsAppTextMessage({to: from, body: "Please reply with a number, e.g. 2"});
+    if (quantity === null) {
+      await sendWhatsAppTextMessage({to: from, body: "Please reply with a whole number, for example 2."});
       return {handled: true};
     }
 
     const product = await prisma.product.findUnique({where: {id: session.pendingProductId}});
 
-    if (!product) {
-      await clearOrderSession(from);
+    if (!product || !isProductAvailableForWhatsApp(product)) {
+      await upsertOrderSession({phone: from, step: "cart_review", cart, customerId});
       await sendWhatsAppTextMessage({to: from, body: 'That item is no longer available. Reply "menu" to see current options.'});
       return {handled: true};
     }
 
-    const updated = await addToCart(from, {
-      productId: product.id,
-      name: product.name,
-      unit: product.unit,
-      unitPrice: product.basePrice,
-      quantity,
-      stockType: product.stockType,
-    });
-
-    await sendCartReview(from, updated.cart);
+    await applyBasketItems({from, customerId, cart, items: [makeCartItem(product, quantity)]});
     return {handled: true};
   }
 
