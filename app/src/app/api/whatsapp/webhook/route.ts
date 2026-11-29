@@ -11,8 +11,8 @@ import {handleWhatsAppSupport} from "@/lib/whatsapp/supportHandoff";
 import {replyWithOrderStatus} from "@/lib/whatsapp/statusReply";
 import {recordOperationalEvent} from "@/lib/operationalEvents";
 import {
-  buildWhatsAppProductListMessage,
-  isProductAvailableForWhatsApp,
+  flatWhatsAppCatalogueMessage,
+  liveWhatsAppCatalogue,
 } from "@/lib/whatsapp/productCatalogue";
 import {normalizeInternationalPhone} from "@/lib/phoneNumbers";
 
@@ -126,10 +126,11 @@ async function buildCurrentCatalogueMessage() {
     },
   });
 
-  const availableProducts = products.filter(isProductAvailableForWhatsApp);
+  const availableProducts = liveWhatsAppCatalogue(products);
+  const list = flatWhatsAppCatalogueMessage(availableProducts);
 
   return {
-    body: buildWhatsAppProductListMessage(availableProducts),
+    body: list.length > 4096 ? "See the current produce list at https://onefarmtech.com/products and send your items and quantities in one message." : list,
     productCount: availableProducts.length,
   };
 }
@@ -827,6 +828,7 @@ export async function POST(request: NextRequest) {
           message,
           customerId: inboundLog.customerId,
           profileName,
+          messageId,
           session,
           // Always show the main menu to a phone number with no active
           // ordering session, matching the prior chatbot's always-on

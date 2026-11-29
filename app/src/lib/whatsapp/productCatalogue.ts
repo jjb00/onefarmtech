@@ -16,17 +16,42 @@ export function formatWhatsAppNaira(amount: number | null | undefined) {
   }).format(amount || 0);
 }
 
-export function isProductAvailableForWhatsApp(product: {availability: string; status?: string | null; basePrice?: number | null}) {
-  const availability = String(product.availability || "").toLowerCase();
-  const status = String(product.status || "Active").toLowerCase();
+export function isLiveWhatsAppProduct(product: {availability: string; status?: string | null}) {
+  return String(product.status || "Active").trim().toLowerCase() === "active" &&
+    ["available", "in stock", "active", "limited", "seasonal"].includes(String(product.availability || "").trim().toLowerCase());
+}
 
-  return (
-    status === "active" &&
-    ["available", "in stock", "active", "limited", "seasonal"].includes(availability) &&
-    // A price of 0 means the catalogue entry hasn't been priced yet, not
-    // that the item is free -- don't show it to buyers until it is.
-    Number(product.basePrice || 0) > 0
-  );
+export function isProductAvailableForWhatsApp(product: {availability: string; status?: string | null; basePrice?: number | null}) {
+  return isLiveWhatsAppProduct(product) && Number(product.basePrice || 0) > 0;
+}
+
+export function liveWhatsAppCatalogue<T extends WhatsAppCatalogueProduct & {id: string; status: string}>(products: T[]) {
+  const keyPart = (value: string) => value.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
+  const groups = new Map<string, T[]>();
+  for (const product of products.filter(isLiveWhatsAppProduct)) {
+    // An admin category label is not a selling variant. Two rows for the
+    // same name, unit and grade must never give a buyer two different prices.
+    const key = JSON.stringify([product.name, product.unit, product.grade].map(keyPart));
+    const group = groups.get(key) || [];
+    group.push(product);
+    groups.set(key, group);
+  }
+  return [...groups.values()].map((group) => {
+    const [product] = group.sort((a, b) => a.id.localeCompare(b.id));
+    const requiresQuote = product.basePrice <= 0 || group.some((row) => row.basePrice !== product.basePrice);
+    return {...product, requiresQuote, productIds: group.map((row) => row.id)};
+  }).sort((a, b) => a.name.localeCompare(b.name, "en-NG") || a.unit.localeCompare(b.unit) || a.grade.localeCompare(b.grade));
+}
+
+export function flatWhatsAppCatalogueMessage(products: Array<Pick<WhatsAppCatalogueProduct, "name" | "unit" | "grade"> & {requiresQuote: boolean}>) {
+  const label = (item: (typeof products)[number]) => `${item.name}${item.grade && item.grade !== "Standard" ? ` (${item.grade})` : ""} · ${item.unit}`;
+  const section = (title: string, rows: typeof products) => rows.length ? [`${title}\n${rows.map(label).join(", ")}`] : [];
+  return [
+    "Current produce list",
+    ...section("Ready to order", products.filter((item) => !item.requiresQuote)),
+    ...section("Ask for a quote", products.filter((item) => item.requiresQuote)),
+    "Send your items and quantities together. No payment is taken here.",
+  ].join("\n\n");
 }
 
 export function buildWhatsAppProductListMessage(products: WhatsAppCatalogueProduct[]) {

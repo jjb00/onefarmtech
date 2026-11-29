@@ -1,20 +1,13 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
-import {catalogueListPage, groupWhatsAppProducts} from "../src/lib/whatsapp/catalogueNavigation.ts";
+import {catalogueListPage} from "../src/lib/whatsapp/catalogueNavigation.ts";
 import {isExplicitWhatsAppSupport, supportAlertKey, supportConversationPath} from "../src/lib/whatsapp/supportAlertRules.ts";
 import {emailTemplates} from "../src/lib/email/templates.ts";
 
 const source = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 
-test("browse groups products under the live catalogue categories with stable menu IDs", () => {
-  const rows = [{id: "1", category: "Fruit"}, {id: "2", category: "fruit"}, {id: "3", category: "Vegetables"}, {id: "4", category: " "}];
-  assert.deepEqual(groupWhatsAppProducts(rows).map((x) => [x.name, x.id, x.products.map((p) => p.id)]), [
-    ["Fruit", "1", ["1", "2"]], ["Vegetables", "3", ["3"]], ["Other produce", "4", ["4"]],
-  ]);
-});
-
-test("catalogue pages keep every product and fit back, basket, and menu actions in WhatsApp's ten-row limit", () => {
+test("pickup pages keep every location and fit back and menu actions in WhatsApp's ten-row limit", () => {
   const entries = Array.from({length: 27}, (_, i) => i);
   for (const footer of [2, 3]) {
     const seen = [];

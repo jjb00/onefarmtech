@@ -18,6 +18,7 @@ export function matchesBasketName(actual: string, requested: string) {
 }
 
 const unitPatterns = [
+  [/^(?:paint\s+buckets?)\b/, "paint bucket"],
   [/^(?:kg|kilos?|kilograms?)\b/, "kg"],
   [/^(?:g|grams?)\b/, "g"],
   [/^(?:pcs?|pieces?|units?)\b/, "piece"],
@@ -67,11 +68,12 @@ export function parseBasketList<T extends BasketProduct>(value: string, products
     const requested = normalize(match[2]);
     const measure = leadingUnit(requested);
     const requestedName = measure?.rest || requested;
-    const namedProducts = products.filter((product) =>
-      matchesBasketName(product.name, requestedName) ||
-      (normalize(product.grade) !== "standard" &&
-        matchesBasketName(`${product.grade} ${product.name}`, requestedName)),
-    );
+    const namedProducts = products.filter((product) => {
+      const names = [product.name, ...product.name.split(/\s*\/\s*/).filter(Boolean)];
+      return names.some((name) => matchesBasketName(name, requestedName) ||
+        (normalize(product.grade) !== "standard" &&
+          (matchesBasketName(`${product.grade} ${name}`, requestedName) || matchesBasketName(`${name} (${product.grade})`, requestedName))));
+    });
     const matches = namedProducts.filter((product) =>
       !measure || (leadingUnit(normalize(product.unit))?.unit || normalize(product.unit)) === measure.unit,
     );
