@@ -4,16 +4,11 @@ import {prisma} from "@/lib/prisma";
 import {phoneMatchCandidates} from "@/lib/whatsapp/phone";
 import {createDraftOrderRequestFromInboundWhatsApp} from "@/lib/whatsapp/draftOrders";
 import {parseWhatsAppOrderMessage} from "@/lib/whatsapp/orderParser";
-import {sendWhatsAppTextMessage} from "@/lib/whatsapp/provider";
 import {handleInteractiveOrderingMessage} from "@/lib/whatsapp/interactiveOrdering";
+import {sendWithMenuButtons, supportButton} from "@/lib/whatsapp/menuControls";
 import {getOrderSession} from "@/lib/whatsapp/orderSession";
 import {handleWhatsAppSupport} from "@/lib/whatsapp/supportHandoff";
-import {replyWithOrderStatus} from "@/lib/whatsapp/statusReply";
 import {recordOperationalEvent} from "@/lib/operationalEvents";
-import {
-  flatWhatsAppCatalogueMessage,
-  liveWhatsAppCatalogue,
-} from "@/lib/whatsapp/productCatalogue";
 import {normalizeInternationalPhone} from "@/lib/phoneNumbers";
 
 export const runtime = "nodejs";
@@ -103,101 +98,6 @@ async function makeComplaintCode() {
   const count = await prisma.complaint.count();
   return `CMP-OFT-${String(count + 1).padStart(5, "0")}`;
 }
-
-function shouldAutoSendCatalogue(intent: string | undefined) {
-  return ["product_price_enquiry", "availability_enquiry"].includes(String(intent || ""));
-}
-
-async function buildCurrentCatalogueMessage() {
-  const products = await prisma.product.findMany({
-    where: {
-      status: "Active",
-    },
-    orderBy: [{category: "asc"}, {name: "asc"}],
-    select: {
-      id: true,
-      name: true,
-      category: true,
-      unit: true,
-      grade: true,
-      basePrice: true,
-      availability: true,
-      status: true,
-    },
-  });
-
-  const availableProducts = liveWhatsAppCatalogue(products);
-  const list = flatWhatsAppCatalogueMessage(availableProducts);
-
-  return {
-    body: list.length > 4096 ? "See the current produce list at https://onefarmtech.com/products and send your items and quantities in one message." : list,
-    productCount: availableProducts.length,
-  };
-}
-
-async function logOutboundCatalogueReply(input: {
-  to: string;
-  body: string;
-  productCount: number;
-  result: Awaited<ReturnType<typeof sendWhatsAppTextMessage>>;
-  matchedCustomerId?: string | null;
-}) {
-  let customerId = input.matchedCustomerId || null;
-
-  if (!customerId) {
-    const existingCustomer = await prisma.customer.findFirst({
-      where: {
-        phone: input.to,
-      },
-      select: {
-        id: true,
-      },
-    });
-
-    customerId = existingCustomer?.id || null;
-  }
-
-  if (!customerId) {
-    const customer = await prisma.customer.create({
-      data: {
-        name: "WhatsApp buyer",
-        phone: input.to,
-        buyerType: "WhatsApp buyer",
-        accountStatus: "Manual WhatsApp",
-        status: "Active",
-      },
-      select: {
-        id: true,
-      },
-    });
-
-    customerId = customer.id;
-  }
-
-  await prisma.buyerMessage.create({
-    data: {
-      customerId,
-      title: "Auto WhatsApp product list reply",
-      body: input.body,
-      channel: "WhatsApp",
-      direction: "Outbound",
-      status: "Sent",
-      recipient: input.to,
-      source: "WhatsApp storefront auto-reply",
-      relatedType: "ProductCatalogue",
-      relatedId: null,
-      sentAt: new Date(),
-      metadata: JSON.stringify({
-        provider: input.result.provider,
-        messageId: input.result.messageId,
-        productCount: input.productCount,
-        autoReply: true,
-      }),
-    },
-  });
-}
-
-
 
 async function findLatestCustomerOrder(customerId: string | null) {
   if (!customerId) return null;
@@ -461,48 +361,6 @@ async function maybeCreateComplaintFromInbound(input: {
     reason: "complaint-created",
     complaintId: complaint.id,
     complaintCode: complaint.code,
-  };
-}
-
-async function maybeSendCatalogueAutoReply(input: {
-  from: string;
-  parsedIntent: ReturnType<typeof parseWhatsAppOrderMessage>;
-  matchedCustomerId?: string | null;
-}) {
-  if (!shouldAutoSendCatalogue(input.parsedIntent.intent)) {
-    return {
-      sent: false,
-      reason: "intent-not-catalogue",
-    };
-  }
-
-  if (process.env.WHATSAPP_AUTO_REPLY_CATALOGUE !== "true") {
-    return {
-      sent: false,
-      reason: "auto-reply-disabled",
-    };
-  }
-
-  const catalogue = await buildCurrentCatalogueMessage();
-
-  const result = await sendWhatsAppTextMessage({
-    to: input.from,
-    body: catalogue.body,
-  });
-
-  await logOutboundCatalogueReply({
-    to: input.from,
-    body: catalogue.body,
-    productCount: catalogue.productCount,
-    result,
-    matchedCustomerId: input.matchedCustomerId,
-  });
-
-  return {
-    sent: true,
-    reason: "catalogue-sent",
-    messageId: result.messageId || null,
-    productCount: catalogue.productCount,
   };
 }
 
@@ -804,21 +662,6 @@ export async function POST(request: NextRequest) {
         console.error("WhatsApp payment/delivery follow-up routing failed", error);
       }
 
-      // Instant, database-backed status answer for natural-language
-      // "where's my order" / "have you received my payment" questions, in
-      // addition to the staff follow-up already logged above.
-      if (["payment_follow_up", "delivery_follow_up"].includes(parsedIntent.intent)) {
-        try {
-          const statusReply = await replyWithOrderStatus({to: from, customerId: inboundLog.customerId});
-          if (statusReply.sent) {
-            logged += 1;
-            continue;
-          }
-        } catch (error) {
-          console.error("WhatsApp automated status reply failed", error);
-        }
-      }
-
       let interactiveOrderingHandled = false;
 
       try {
@@ -830,12 +673,6 @@ export async function POST(request: NextRequest) {
           profileName,
           messageId,
           session,
-          // Always show the main menu to a phone number with no active
-          // ordering session, matching the prior chatbot's always-on
-          // behaviour (it had no opt-in flag). handleInteractiveOrderingMessage
-          // only actually sends it when there's no session, so an
-          // in-progress conversation isn't interrupted.
-          triggerMenu: true,
         });
         interactiveOrderingHandled = result.handled;
       } catch (error) {
@@ -847,21 +684,24 @@ export async function POST(request: NextRequest) {
       // message it doesn't recognise still gets a staff-visible draft so
       // nothing silently falls through.
       if (!interactiveOrderingHandled) {
-        await createDraftOrderRequestFromInboundWhatsApp({
+        const draft = await createDraftOrderRequestFromInboundWhatsApp({
           from,
           profileName,
           body,
           messageId,
         });
 
-        try {
-          await maybeSendCatalogueAutoReply({
-            from,
-            parsedIntent,
-            matchedCustomerId: inboundLog.customerId,
-          });
-        } catch (error) {
-          console.error("WhatsApp catalogue auto-reply failed", error);
+        if (message.type === "text" && body) {
+          const answer = draft.created
+            ? "I’ve saved your order request for the team to review. No payment is due yet."
+            : parsedIntent.intent === "complaint" || parsedIntent.intent === "support"
+              ? "I’ve saved your message. Tap Talk to support if you’d like to speak to the team."
+              : "I’m not sure what you need yet. Can you share the product name, your order code, or a little more detail?";
+          try {
+            await sendWithMenuButtons(from, answer, [supportButton]);
+          } catch (error) {
+            console.error("WhatsApp clarification reply failed", error);
+          }
         }
       }
 

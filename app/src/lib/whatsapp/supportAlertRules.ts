@@ -7,7 +7,7 @@ export function isExplicitWhatsAppSupport(message: ReplyMessage, body: string) {
   if (message.type === "interactive") {
     return SUPPORT_BUTTONS.has(message.interactive?.button_reply?.id || message.interactive?.list_reply?.id || "");
   }
-  return (!message.type || message.type === "text") && /^(?:help|support|talk to (?:support|the team))[.!?]?$/i.test(body.trim());
+  return (!message.type || message.type === "text") && /^(?:please\s+)?(?:help(?: me)?|support|(?:i (?:need|want) to )?(?:talk|speak) to (?:support|the team|(?:a )?(?:person|human|agent))|(?:can|could) (?:someone|you) help(?: me)?)[.!?]?$/i.test(body.trim().replace(/[’‘]/g, "'"));
 }
 
 export function supportAlertKey(phone: string, now = Date.now()) {

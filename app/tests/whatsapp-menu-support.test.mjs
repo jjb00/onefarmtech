@@ -54,7 +54,7 @@ test("the webhook routes support before order-status replies and guided ordering
   const hook = source("app/api/whatsapp/webhook/route.ts");
   const handler = hook.slice(hook.indexOf("export async function POST"));
   assert.ok(handler.indexOf("if (inboundLog.duplicate) continue") < handler.indexOf("await handleWhatsAppSupport"));
-  assert.ok(handler.indexOf("await handleWhatsAppSupport") < handler.indexOf("await replyWithOrderStatus"));
+  assert.ok(handler.indexOf("await handleWhatsAppSupport") < handler.indexOf("await handleInteractiveOrderingMessage"));
   assert.match(source("lib/whatsapp/supportHandoff.ts"), /group: "support"/);
   assert.match(source("lib/whatsapp/supportHandoff.ts"), /step: "awaiting_support_details"[\s\S]*?cart: session\?\.cart/);
 });

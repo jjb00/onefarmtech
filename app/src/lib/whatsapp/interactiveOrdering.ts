@@ -7,6 +7,7 @@ import {basketButton, mainMenuButton, browseButton, supportButton, sendMainMenu,
 import {looksLikeBasketList, matchesBasketName, MAX_BASKET_LINES, MAX_BASKET_QUANTITY, parseBasketList, parseBasketQuantity} from "@/lib/whatsapp/basketInput";
 import {deliveryAddressFromMessage, queueWhatsAppDeliveryQuote} from "@/lib/whatsapp/deliveryQuote";
 import {queueWhatsAppProductQuote} from "@/lib/whatsapp/productQuote";
+import {buyerChatIntent, productsMentioned} from "@/lib/whatsapp/chatIntent";
 import {
   cartTotal,
   clearOrderSession,
@@ -36,6 +37,24 @@ async function sendLiveCatalogue(to: string) {
   if (body.length <= 1024) return sendWithMenuButtons(to, body, [basketButton, mainMenuButton]);
   // One message, even if the catalogue outgrows the button message format.
   await sendWhatsAppTextMessage({to, body: body.length <= 4096 ? body : `See the current produce list: https://onefarmtech.com/products\n\nSend your items and quantities together. ${BASKET_EXAMPLE}`});
+}
+
+async function answerProductQuestion(to: string, body: string, topic: "price" | "availability") {
+  const products = productsMentioned(body, await getLiveCatalogue());
+  if (!products.length) {
+    await sendWithMenuButtons(to, "I couldn’t match a product in your message to our current list. Send its name, or ask the team to check.", [browseButton, supportButton]);
+    return;
+  }
+  const rows = products.slice(0, 8).map((product) => {
+    const title = product.grade === "Standard" ? product.name : `${product.name} (${product.grade})`;
+    const limited = ["seasonal", "limited"].includes(product.availability.toLowerCase());
+    const supply = limited ? ` · ${product.availability}; confirm availability` : "";
+    return product.requiresQuote
+      ? `${title} · by the ${product.unit}${supply}. The team needs to confirm the price.`
+      : `${title}: ${formatWhatsAppNaira(product.basePrice)} per ${product.unit}${supply}.`;
+  });
+  const next = topic === "availability" ? "We’ll confirm what can be supplied when you order." : "Want to order? Send the products and quantities in one message.";
+  await sendWithMenuButtons(to, `${rows.join("\n")}\n\n${next}`, [browseButton, supportButton]);
 }
 
 function cartSummary(cart: WhatsAppCartItem[]) {
@@ -323,7 +342,6 @@ export async function handleInteractiveOrderingMessage(input: {
   profileName?: string | null;
   messageId?: string | null;
   session?: Awaited<ReturnType<typeof getOrderSession>>;
-  triggerMenu: boolean;
 }): Promise<{handled: boolean}> {
   const {from, message, customerId} = input;
 
@@ -476,6 +494,26 @@ export async function handleInteractiveOrderingMessage(input: {
   }
 
   const cart = session?.cart || [];
+  const chat = !message.type || message.type === "text" ? buyerChatIntent(body) : {kind: "unclear" as const};
+  if (chat.kind === "catalogue") {
+    await upsertOrderSession({phone: from, step: "browsing", cart, customerId});
+    await sendLiveCatalogue(from);
+    return {handled: true};
+  }
+  if (chat.kind === "product-enquiry") {
+    await answerProductQuestion(from, body, chat.topic);
+    return {handled: true};
+  }
+  if (chat.kind === "order-status") {
+    const result = await replyWithOrderStatus({to: from, customerId, code: chat.code});
+    if (!result.sent) await sendWithMenuButtons(from, chat.code ? `I couldn’t find ${chat.code} for this WhatsApp number. Check the number on your confirmation or ask the team.` : "I couldn’t find an order for this WhatsApp number. If you have an order code, send it here or ask the team.", [supportButton, mainMenuButton]);
+    return {handled: true};
+  }
+  if (chat.kind === "delivery-enquiry") {
+    await sendWithMenuButtons(from, "Delivery availability and fees depend on your address. Send your items and quantities first, then choose Delivery so the team can confirm the fee before you pay.", [cart.length ? basketButton : browseButton, supportButton]);
+    return {handled: true};
+  }
+  if (chat.kind === "acknowledgement") return {handled: true};
   if (/^cancel basket[!.]?$/i.test(body)) {
     await clearOrderSession(from);
     await sendMainMenu(from, "Your basket is cleared.");
@@ -530,8 +568,8 @@ export async function handleInteractiveOrderingMessage(input: {
     return {handled: true};
   }
 
-  if (((session && setMatch) || looksLikeBasketList(body)) && !/^\d+$/.test(body) && (!message.type || message.type === "text")) {
-    const requested = parseBasketList(setMatch?.[1] || body, await getLiveCatalogue());
+  if (((session && setMatch) || chat.kind === "basket") && (!message.type || message.type === "text")) {
+    const requested = parseBasketList(setMatch?.[1] || (chat.kind === "basket" ? chat.list : body), await getLiveCatalogue());
     if (requested.issues.length) {
       await sendWithMenuButtons(from, `${requested.issues.slice(0, 4).join("\n")}\n\nNothing was added. ${BASKET_EXAMPLE}`, [browseButton, basketButton, mainMenuButton]);
       return {handled: true};
@@ -573,11 +611,6 @@ export async function handleInteractiveOrderingMessage(input: {
     }
 
     await applyBasketItems({from, customerId, cart, items: [makeCartItem(product, quantity)]});
-    return {handled: true};
-  }
-
-  if (input.triggerMenu && !session) {
-    await sendMainMenu(from);
     return {handled: true};
   }
 
