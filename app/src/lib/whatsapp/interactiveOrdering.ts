@@ -1,6 +1,6 @@
 import * as Sentry from "@sentry/nextjs";
 import {prisma} from "@/lib/prisma";
-import {sendWhatsAppButtonsMessage, sendWhatsAppListMessage, sendWhatsAppTextMessage} from "@/lib/whatsapp/provider";
+import {sendWhatsAppButtonsMessage, sendWhatsAppListMessage, sendWhatsAppNativeCatalogue, sendWhatsAppTextMessage} from "@/lib/whatsapp/provider";
 import {flatWhatsAppCatalogueMessage, formatWhatsAppNaira, liveWhatsAppCatalogue} from "@/lib/whatsapp/productCatalogue";
 import {catalogueListPage} from "@/lib/whatsapp/catalogueNavigation";
 import {basketButton, mainMenuButton, browseButton, supportButton, sendMainMenu, sendWithMenuButtons} from "@/lib/whatsapp/menuControls";
@@ -8,6 +8,7 @@ import {looksLikeBasketList, matchesBasketName, MAX_BASKET_LINES, MAX_BASKET_QUA
 import {deliveryAddressFromMessage, queueWhatsAppDeliveryQuote} from "@/lib/whatsapp/deliveryQuote";
 import {queueWhatsAppProductQuote} from "@/lib/whatsapp/productQuote";
 import {buyerChatIntent, productsMentioned} from "@/lib/whatsapp/chatIntent";
+import {nativeCataloguePilotFor, nativeCatalogueSections, readNativeCatalogueCart} from "@/lib/whatsapp/nativeCatalogue";
 import {
   cartTotal,
   clearOrderSession,
@@ -29,9 +30,22 @@ async function getLiveCatalogue() {
   return liveWhatsAppCatalogue(await prisma.product.findMany({where: {status: "Active"}}));
 }
 
-async function sendLiveCatalogue(to: string) {
+async function sendLiveCatalogue(to: string, {textOnly = false} = {}) {
   const available = await getLiveCatalogue();
   if (!available.length) return sendWithMenuButtons(to, "The produce list is empty right now. The team can check availability for you.", [supportButton, mainMenuButton]);
+
+  const pilot = textOnly ? null : nativeCataloguePilotFor(process.env.WHATSAPP_NATIVE_CATALOGUE_PILOT, to);
+  if (pilot) {
+    const sections = nativeCatalogueSections(pilot, available);
+    if (sections.length) {
+      try {
+        await sendWhatsAppNativeCatalogue({to, catalogueId: pilot.catalogueId, sections});
+        return;
+      } catch (error) {
+        Sentry.captureException(error, {tags: {component: "whatsapp-native-catalogue-fallback"}});
+      }
+    }
+  }
 
   const body = `${flatWhatsAppCatalogueMessage(available)} ${BASKET_EXAMPLE}`;
   if (body.length <= 1024) return sendWithMenuButtons(to, body, [basketButton, mainMenuButton]);
@@ -65,13 +79,13 @@ function cartSummary(cart: WhatsAppCartItem[]) {
   return lines.join("\n");
 }
 
-async function sendCartReview(to: string, cart: WhatsAppCartItem[]) {
+async function sendCartReview(to: string, cart: WhatsAppCartItem[], note?: string) {
   if (!cart.length) {
     await sendMainMenu(to, `Your basket is empty. Choose Browse & Order or send the items you need. ${BASKET_EXAMPLE}`);
     return;
   }
 
-  const summary = `Your basket:\n\n${cartSummary(cart)}`;
+  const summary = `Your basket:\n\n${cartSummary(cart)}${note ? `\n\n${note}` : ""}`;
   if (summary.length > 1024) {
     await sendWhatsAppTextMessage({to, body: summary});
   }
@@ -99,7 +113,7 @@ function cartIsWithinLimits(cart: WhatsAppCartItem[]) {
   return cart.length <= MAX_BASKET_LINES && cart.every((item) => item.quantity <= MAX_BASKET_QUANTITY) && cartTotal(cart) <= 2_000_000_000;
 }
 
-async function applyBasketItems(input: {from: string; customerId: string | null; cart: WhatsAppCartItem[]; items: WhatsAppCartItem[]; replace?: boolean}) {
+async function applyBasketItems(input: {from: string; customerId: string | null; cart: WhatsAppCartItem[]; items: WhatsAppCartItem[]; replace?: boolean; note?: string}) {
   const next = new Map(input.cart.map((item) => [item.productId, item]));
   for (const item of input.items) {
     next.set(item.productId, {...item, quantity: item.quantity + (input.replace ? 0 : next.get(item.productId)?.quantity || 0)});
@@ -110,7 +124,7 @@ async function applyBasketItems(input: {from: string; customerId: string | null;
     return;
   }
   await upsertOrderSession({phone: input.from, step: "cart_review", cart, customerId: input.customerId});
-  await sendCartReview(input.from, cart);
+  await sendCartReview(input.from, cart, input.note);
 }
 
 async function confirmCurrentBasket(from: string, customerId: string | null, cart: WhatsAppCartItem[]) {
@@ -337,13 +351,28 @@ async function checkoutPickup(input: {
 export async function handleInteractiveOrderingMessage(input: {
   from: string;
   body: string;
-  message: {type?: string; interactive?: {button_reply?: {id?: string}; list_reply?: {id?: string}}};
+  message: {type?: string; order?: unknown; interactive?: {button_reply?: {id?: string}; list_reply?: {id?: string}}};
   customerId: string | null;
   profileName?: string | null;
   messageId?: string | null;
   session?: Awaited<ReturnType<typeof getOrderSession>>;
 }): Promise<{handled: boolean}> {
   const {from, message, customerId} = input;
+
+  if (message.type === "order") {
+    const pilot = nativeCataloguePilotFor(process.env.WHATSAPP_NATIVE_CATALOGUE_PILOT, from);
+    const lines = pilot ? readNativeCatalogueCart(pilot, message.order, await getLiveCatalogue()) : null;
+    if (!lines) {
+      await sendWithMenuButtons(from, pilot
+        ? "I couldn’t add this catalogue cart because some items, units or prices may have changed. Your basket is unchanged. Open Browse & Order to try again."
+        : "The catalogue cart isn’t active for this chat. Choose Browse & Order for the current list. Your basket is unchanged.", [browseButton, basketButton, supportButton]);
+      return {handled: true};
+    }
+    const session = input.session === undefined ? await getOrderSession(from) : input.session;
+    await applyBasketItems({from, customerId, cart: session?.cart || [], items: lines.map(({product, quantity}) => makeCartItem(product, quantity)), replace: true,
+      note: "Your catalogue quantities have been applied. Other items already in your basket are unchanged. Nothing has been charged."});
+    return {handled: true};
+  }
 
   const interactiveReplyId =
     message?.type === "interactive"
@@ -494,6 +523,10 @@ export async function handleInteractiveOrderingMessage(input: {
   }
 
   const cart = session?.cart || [];
+  if ((!message.type || message.type === "text") && /^(?:show (?:me )?(?:the )?)?(?:full list|text catalogue|text catalog)[.!?]?$/i.test(body)) {
+    await sendLiveCatalogue(from, {textOnly: true});
+    return {handled: true};
+  }
   const chat = !message.type || message.type === "text" ? buyerChatIntent(body) : {kind: "unclear" as const};
   if (chat.kind === "catalogue") {
     await upsertOrderSession({phone: from, step: "browsing", cart, customerId});

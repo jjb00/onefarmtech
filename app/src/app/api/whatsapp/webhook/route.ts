@@ -39,6 +39,7 @@ function verifyMetaSignature(rawBody: string, signature: string | null) {
 
 function getTextBody(message: any) {
   if (message?.type === "text") return String(message?.text?.body || "").trim();
+  if (message?.type === "order") return "WhatsApp catalogue basket sent";
   if (message?.type === "button") return String(message?.button?.text || "").trim();
   if (message?.type === "interactive") {
     return (
@@ -628,7 +629,7 @@ export async function POST(request: NextRequest) {
       });
 
       const session = message.type === "interactive" ? undefined : await getOrderSession(from);
-      if (inboundLog.recordType && inboundLog.recordId && await handleWhatsAppSupport({
+      if (message.type !== "order" && inboundLog.recordType && inboundLog.recordId && await handleWhatsAppSupport({
         from, body, message, session,
         customerId: inboundLog.customerId,
         inbound: {recordType: inboundLog.recordType, recordId: inboundLog.recordId},

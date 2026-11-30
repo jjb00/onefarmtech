@@ -255,6 +255,43 @@ export async function sendWhatsAppListMessage(input: {
   };
 }
 
+export async function sendWhatsAppNativeCatalogue(input: {
+  to: string;
+  catalogueId: string;
+  sections: Array<{title: string; retailerIds: string[]}>;
+}): Promise<WhatsAppSendResult> {
+  const count = input.sections.reduce((sum, section) => sum + section.retailerIds.length, 0);
+  if (!count || count > 30 || input.sections.length > 10) throw new Error("Invalid WhatsApp catalogue selection.");
+
+  const {accessToken, phoneNumberId, apiVersion} = getMetaConfig();
+  const to = normaliseWhatsAppPhone(input.to);
+  const response = await fetch(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {
+    method: "POST",
+    headers: {Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json"},
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "interactive",
+      interactive: {
+        type: "product_list",
+        header: {type: "text", text: "OneFarmTech produce"},
+        body: {text: "Tap products and choose quantities, then send your cart to review it here. Want something else? Send the product name, or type ‘full list’."},
+        action: {
+          catalog_id: input.catalogueId,
+          sections: input.sections.map(({title, retailerIds}) => ({title, product_items: retailerIds.map((id) => ({product_retailer_id: id}))})),
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload?.messages?.[0]?.id) {
+    throw new WhatsAppProviderError("WhatsApp could not send the native catalogue.", {httpStatus: response.status, code: Number(payload?.error?.code) || undefined});
+  }
+  return {provider: "Meta WhatsApp Cloud API", status: "Sent", httpStatus: response.status, normalizedTo: to, messageType: "text", messageId: payload.messages[0].id, raw: payload};
+}
+
 export async function sendWhatsAppPaymentTemplate(input: {to: string; buyerName: string; orderCode: string; amount: string; reference: string; paymentUrl: string}) {
   const templateName = process.env.WHATSAPP_PAYMENT_TEMPLATE_NAME?.trim();
   if (!templateName) {
