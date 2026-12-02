@@ -27,12 +27,12 @@ export default function PartnerLoginPage() {
       <PublicImageCollage
         images={[
           {
-            src: "/backgrounds/delivery.png",
+            src: "/backgrounds/delivery.webp",
             alt: "Logistics and fulfilment partner",
             className: "right-[-140px] top-16 h-80 w-80 opacity-[0.34] md:h-[30rem] md:w-[30rem]",
           },
           {
-            src: "/backgrounds/produce.png",
+            src: "/backgrounds/produce.webp",
             alt: "Fresh produce supply",
             className: "left-[-150px] bottom-[-120px] h-80 w-80 opacity-[0.3] md:h-[28rem] md:w-[28rem]",
           },

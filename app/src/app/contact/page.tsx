@@ -71,17 +71,17 @@ export default async function ContactPage({
       <PublicImageCollage
         images={[
           {
-            src: "/backgrounds/banking.png",
+            src: "/backgrounds/banking.webp",
             alt: "Banking and fintech partner services",
             className: "right-[-160px] top-20 h-80 w-80 opacity-[0.38] md:h-[31rem] md:w-[31rem]",
           },
           {
-            src: "/backgrounds/delivery.png",
+            src: "/backgrounds/delivery.webp",
             alt: "Logistics and fulfilment partner",
             className: "left-[-170px] top-[34rem] h-80 w-80 opacity-[0.32] md:h-[30rem] md:w-[30rem]",
           },
           {
-            src: "/backgrounds/support.png",
+            src: "/backgrounds/support.webp",
             alt: "Ordering and ecosystem support",
             className: "bottom-[-140px] right-[20%] hidden h-[26rem] w-[26rem] opacity-[0.36] lg:block",
           },

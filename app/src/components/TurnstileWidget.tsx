@@ -20,7 +20,9 @@ function SubmitButton({ready, idleLabel, pendingLabel}: {ready: boolean; idleLab
   </button>;
 }
 
-export default function TurnstileWidget({action, idleLabel, pendingLabel}: {action: string; idleLabel: string; pendingLabel: string}) {
+export default function TurnstileWidget({action, idleLabel, pendingLabel, size = "normal"}: {
+  action: string; idleLabel: string; pendingLabel: string; size?: "normal" | "flexible";
+}) {
   const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
@@ -32,6 +34,7 @@ export default function TurnstileWidget({action, idleLabel, pendingLabel}: {acti
       sitekey: siteKey,
       action,
       theme: "light",
+      size,
       // Turnstile creates its own hidden cf-turnstile-response input inside
       // the container by default. We already render our own, bound to
       // React state via the callback below -- two inputs sharing that name
@@ -44,7 +47,7 @@ export default function TurnstileWidget({action, idleLabel, pendingLabel}: {acti
       "timeout-callback": () => setToken(""),
       "error-callback": () => setToken(""),
     });
-  }, [action, siteKey]);
+  }, [action, siteKey, size]);
 
   useEffect(() => {
     if (widgetIdRef.current && window.turnstile) window.turnstile.remove(widgetIdRef.current);

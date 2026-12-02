@@ -45,22 +45,22 @@ export default async function HomePage() {
         <PublicImageCollage
           images={[
             {
-              src: "/backgrounds/produce.png",
+              src: "/backgrounds/produce.webp",
               alt: "",
               className: "oft-float-slow left-[-120px] top-24 h-80 w-80 opacity-[0.46] blur-[0.2px] md:h-[28rem] md:w-[28rem]",
             },
             {
-              src: "/backgrounds/trolley.png",
+              src: "/backgrounds/trolley.webp",
               alt: "",
               className: "oft-float-delay right-[-150px] top-28 h-80 w-80 opacity-[0.48] md:h-[30rem] md:w-[30rem]",
             },
             {
-              src: "/backgrounds/buyers.png",
+              src: "/backgrounds/buyers.webp",
               alt: "",
               className: "oft-float-slow bottom-[-120px] left-[32%] hidden h-[28rem] w-[28rem] opacity-[0.46] lg:block",
             },
             {
-              src: "/backgrounds/delivery.png",
+              src: "/backgrounds/delivery.webp",
               alt: "",
               className: "oft-float-delay bottom-[-130px] right-[8%] hidden h-[24rem] w-[24rem] opacity-[0.44] xl:block",
             },
@@ -82,6 +82,9 @@ export default async function HomePage() {
                 className="rounded-full px-4 py-3 text-sm font-black text-[#101712] hover:bg-white/70"
               >
                 Products
+              </Link>
+              <Link href="/exports" className="rounded-full px-4 py-3 text-sm font-black text-[#101712] hover:bg-white/70">
+                Exports
               </Link>
               <Link
                 href="/buyer-account-request"
@@ -129,6 +132,9 @@ better prices, quality and reliability.
                   Request buyer account
                 </Link>
               </div>
+              <Link href="/exports" className="mt-6 inline-flex min-h-11 items-center rounded-full border border-[#1f7a3f]/20 bg-white px-5 py-2 text-sm font-black text-[#1f7a3f] md:hidden">
+                Explore farm exports
+              </Link>
 
               <div className="oft-fade-up-delay-4 mt-10 grid max-w-2xl gap-3 sm:grid-cols-2">
                 {[
@@ -235,6 +241,20 @@ better prices, quality and reliability.
         </div>
       </section>
 
+      <section id="exports" aria-labelledby="export-heading" className="mx-auto max-w-7xl scroll-mt-5 px-6 pb-14 lg:px-10">
+        <div className="grid gap-6 rounded-[2rem] bg-[#123722] p-7 text-white sm:p-10 lg:grid-cols-[1fr_auto] lg:items-center">
+          <div>
+            <p className="text-xs font-black uppercase tracking-[0.2em] text-[#f2c975]">OneFarmTech Export Desk</p>
+            <h2 id="export-heading" className="mt-3 text-3xl font-black tracking-tight sm:text-4xl">Farm exports for bulk buyers</h2>
+            <p className="mt-3 max-w-2xl text-base leading-7 text-[#dcebdd]">
+              We connect Nigerian farmers with international bulk buyers. Request an export quote or apply to supply.
+            </p>
+          </div>
+          <Link href="/exports" className="inline-flex min-h-12 items-center justify-center rounded-full bg-[#e6bb63] px-6 py-3 text-sm font-black text-[#102918] hover:bg-[#f1ca7f]">
+            Explore the Export Desk
+          </Link>
+        </div>
+      </section>
       <PublicFooter />
     </main>
   );

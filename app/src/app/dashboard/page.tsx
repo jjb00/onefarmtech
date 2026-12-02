@@ -52,25 +52,25 @@ export default function BuyerRequestPage() {
       <PublicImageCollage
         images={[
           {
-            src: "/backgrounds/trolley.png",
+            src: "/backgrounds/trolley.webp",
             alt: "Fresh produce trolley for ordering",
             className:
               "left-[-150px] top-20 h-80 w-80 opacity-[0.4] md:h-[32rem] md:w-[32rem]",
           },
           {
-            src: "/backgrounds/delivery.png",
+            src: "/backgrounds/delivery.webp",
             alt: "Fresh produce delivery and fulfilment",
             className:
               "right-[-150px] top-32 h-80 w-80 opacity-[0.38] md:h-[31rem] md:w-[31rem]",
           },
           {
-            src: "/backgrounds/support.png",
+            src: "/backgrounds/support.webp",
             alt: "WhatsApp fresh produce ordering support",
             className:
               "bottom-[-120px] left-[28%] hidden h-[26rem] w-[26rem] opacity-[0.28] lg:block",
           },
           {
-            src: "/backgrounds/produce.png",
+            src: "/backgrounds/produce.webp",
             alt: "Fresh produce baskets",
             className:
               "bottom-[-150px] right-[18%] hidden h-[24rem] w-[24rem] opacity-[0.28] xl:block",

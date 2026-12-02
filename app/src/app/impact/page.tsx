@@ -45,12 +45,12 @@ export default function ImpactPage() {
         <PublicImageCollage
           images={[
             {
-              src: "/backgrounds/buyers.png",
+              src: "/backgrounds/buyers.webp",
               alt: "",
               className: "left-[-190px] top-[-40px] h-72 w-72 opacity-[0.22] md:h-[26rem] md:w-[26rem]",
             },
             {
-              src: "/backgrounds/produce.png",
+              src: "/backgrounds/produce.webp",
               alt: "",
               className: "right-[-190px] bottom-[-60px] hidden h-72 w-72 opacity-[0.24] md:block md:h-[27rem] md:w-[27rem]",
             },

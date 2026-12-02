@@ -15,6 +15,9 @@ const routeSettings: Record<
 > = {
   "/": {changeFrequency: "weekly", priority: 1},
   "/products": {changeFrequency: "weekly", priority: 0.9},
+  "/exports": {changeFrequency: "monthly", priority: 0.8},
+  "/exports/buyers": {changeFrequency: "monthly", priority: 0.7},
+  "/exports/growers": {changeFrequency: "monthly", priority: 0.7},
   "/order": {changeFrequency: "monthly", priority: 0.9},
   "/order-request": {changeFrequency: "monthly", priority: 0.9},
   "/buyer-account-request": {changeFrequency: "monthly", priority: 0.8},

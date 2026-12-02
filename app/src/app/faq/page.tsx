@@ -46,12 +46,12 @@ export default function FAQPage() {
       <PublicImageCollage
         images={[
           {
-            src: "/backgrounds/support.png",
+            src: "/backgrounds/support.webp",
             alt: "Fresh produce ordering support",
             className: "right-[-130px] top-16 h-80 w-80 opacity-[0.37] md:h-[30rem] md:w-[30rem]",
           },
           {
-            src: "/backgrounds/produce.png",
+            src: "/backgrounds/produce.webp",
             alt: "Fresh produce baskets",
             className: "left-[-150px] bottom-[-120px] h-80 w-80 opacity-[0.32] md:h-[28rem] md:w-[28rem]",
           },

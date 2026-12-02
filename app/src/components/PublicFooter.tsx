@@ -2,6 +2,7 @@ import Link from "next/link";
 
 const mainLinks = [
   ["Products", "/products"],
+  ["Exports", "/exports"],
   ["Impact", "/impact"],
   ["FAQ", "/faq"],
   ["Careers", "/careers"],

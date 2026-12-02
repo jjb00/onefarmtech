@@ -44,19 +44,19 @@ export default async function BuyerAccountRequestPage({
       <PublicImageCollage
         images={[
           {
-            src: "/backgrounds/buyers.png",
+            src: "/backgrounds/buyers.webp",
             alt: "",
             className:
               "right-[-160px] top-24 h-80 w-80 opacity-[0.34] md:h-[31rem] md:w-[31rem]",
           },
           {
-            src: "/backgrounds/banking.png",
+            src: "/backgrounds/banking.webp",
             alt: "",
             className:
               "left-[-170px] bottom-[-120px] h-80 w-80 opacity-[0.28] md:h-[30rem] md:w-[30rem]",
           },
           {
-            src: "/backgrounds/produce.png",
+            src: "/backgrounds/produce.webp",
             alt: "",
             className:
               "bottom-[-140px] right-[25%] hidden h-[24rem] w-[24rem] opacity-[0.22] lg:block",

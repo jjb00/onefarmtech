@@ -72,13 +72,13 @@ export default async function CareersPage({
         <PublicImageCollage
           images={[
             {
-              src: "/backgrounds/buyers.png",
+              src: "/backgrounds/buyers.webp",
               alt: "",
               className:
                 "right-[-190px] top-[-30px] h-72 w-72 opacity-[0.22] md:h-[26rem] md:w-[26rem]",
             },
             {
-              src: "/backgrounds/trolley.png",
+              src: "/backgrounds/trolley.webp",
               alt: "",
               className:
                 "left-[-190px] bottom-[-120px] hidden h-[24rem] w-[24rem] opacity-[0.22] lg:block",

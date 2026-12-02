@@ -28,12 +28,12 @@ export default async function SupplierPartnersPage({searchParams}: {searchParams
         <PublicImageCollage
           images={[
             {
-              src: "/backgrounds/produce.png",
+              src: "/backgrounds/produce.webp",
               alt: "",
               className: "left-[-190px] top-[-30px] h-72 w-72 opacity-[0.22] md:h-[26rem] md:w-[26rem]",
             },
             {
-              src: "/backgrounds/delivery.png",
+              src: "/backgrounds/delivery.webp",
               alt: "",
               className: "right-[-190px] bottom-[-130px] hidden h-[26rem] w-[26rem] opacity-[0.22] lg:block",
             },

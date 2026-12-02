@@ -9,6 +9,7 @@ const sections = [
     links: [
       {label: "Order on WhatsApp", href: whatsappOrderHref, primary: true, external: true},
       {label: "Products", href: "/products"},
+      {label: "Exports", href: "/exports"},
       {label: "Order form", href: "/order-request"},
       {label: "Request buyer account", href: "/buyer-account-request"},
       {label: "Buyer login", href: "/buyer-login"},

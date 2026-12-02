@@ -32,12 +32,12 @@ export default async function ProductsPage() {
       <PublicImageCollage
         images={[
           {
-            src: "/backgrounds/produce.png",
+            src: "/backgrounds/produce.webp",
             alt: "",
             className: "right-[-160px] top-20 h-80 w-80 opacity-[0.3] md:h-[30rem] md:w-[30rem]",
           },
           {
-            src: "/backgrounds/trolley.png",
+            src: "/backgrounds/trolley.webp",
             alt: "",
             className: "left-[-170px] bottom-[-120px] h-80 w-80 opacity-[0.24] md:h-[28rem] md:w-[28rem]",
           },

@@ -94,7 +94,7 @@ export default async function CareerRolePage({
         <PublicImageCollage
           images={[
             {
-              src: "/backgrounds/buyers.png",
+              src: "/backgrounds/buyers.webp",
               alt: "",
               className:
                 "right-[-190px] top-[-30px] h-72 w-72 opacity-[0.2] md:h-[26rem] md:w-[26rem]",

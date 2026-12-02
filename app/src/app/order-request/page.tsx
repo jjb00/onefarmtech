@@ -29,19 +29,19 @@ export default async function OrderRequestPage({
       <PublicImageCollage
         images={[
           {
-            src: "/backgrounds/trolley.png",
+            src: "/backgrounds/trolley.webp",
             alt: "",
             className:
               "right-[-160px] top-24 h-80 w-80 opacity-[0.34] md:h-[31rem] md:w-[31rem]",
           },
           {
-            src: "/backgrounds/delivery.png",
+            src: "/backgrounds/delivery.webp",
             alt: "",
             className:
               "left-[-170px] bottom-[-120px] h-80 w-80 opacity-[0.28] md:h-[30rem] md:w-[30rem]",
           },
           {
-            src: "/backgrounds/produce.png",
+            src: "/backgrounds/produce.webp",
             alt: "",
             className:
               "bottom-[-140px] right-[25%] hidden h-[24rem] w-[24rem] opacity-[0.22] lg:block",

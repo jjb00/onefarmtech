@@ -8,6 +8,9 @@ export const DEFAULT_DESCRIPTION =
 export const INDEXABLE_PUBLIC_ROUTES = [
   "/",
   "/products",
+  "/exports",
+  "/exports/buyers",
+  "/exports/growers",
   "/order",
   "/order-request",
   "/buyer-account-request",
@@ -33,6 +36,18 @@ export const PUBLIC_ROUTE_METADATA = {
     title: "Fresh Food Products and Produce Categories",
     description:
       "Browse the fresh produce, staples, poultry, meat and seafood categories supplied by OneFarmTech, with availability confirmed before ordering.",
+  },
+  "/exports": {
+    title: "Farm Exports from Nigeria",
+    description: "Request a bulk export quote for Nigerian grains, pulses, dried crops and seeds, or apply to supply OneFarmTech as a farmer, cooperative or aggregator in Nigeria.",
+  },
+  "/exports/buyers": {
+    title: "Request a Bulk Export Quote",
+    description: "Importers, wholesalers and processors: request a quote for Nigerian grains, oilseeds, spices and dried crops from OneFarmTech's export desk.",
+  },
+  "/exports/growers": {
+    title: "Apply to Supply Nigerian Farm Exports",
+    description: "Farmers, cooperatives and aggregators: tell OneFarmTech's export desk what you grow and when it is ready to be matched with export buyers.",
   },
   "/order": {
     title: "Order Fresh Produce by WhatsApp or Online",
