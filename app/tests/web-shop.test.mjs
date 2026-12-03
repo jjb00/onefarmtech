@@ -81,7 +81,7 @@ test("checkout links are time-limited, purpose-specific, and do not reveal phone
   assert.deepEqual(readShopAccess(signed,"fixture",now).basket, {id:"basket",version:now});
 });
 
-test("confirmed products in one cart get an exact whole-basket Paystack link; delivery or unpriced carts cannot be charged", async () => {
+test("confirmed products in one cart get an exact whole-basket Paystack link; unpriced carts cannot be charged", async () => {
   const oldFetch = globalThis.fetch;
   const oldKey = process.env.PAYSTACK_SECRET_KEY;
   const oldUrl = process.env.APP_BASE_URL;
@@ -105,7 +105,6 @@ test("confirmed products in one cart get an exact whole-basket Paystack link; de
       body:JSON.stringify({...orderBody,...change}),
     }));
     assert.equal((await post({pickupFee:1})).status, 409);
-    assert.equal((await post({delivery:"Delivery",area:"Wuse, Abuja"})).status, 409);
     assert.equal((await post({cart:all})).status, 409);
     assert.equal((await post({cart:cart.map(row=>({...row,unitPrice:1}))})).status, 409);
     products[0].availability = "Unavailable";
@@ -133,6 +132,45 @@ test("confirmed products in one cart get an exact whole-basket Paystack link; de
     const paid = (await (await post()).json()).payment;
     assert.equal(paid.paid,true);
     assert.equal(paid.paymentUrl,null);
+  } finally {
+    globalThis.fetch = oldFetch;
+    for (const [key,value] of Object.entries({PAYSTACK_SECRET_KEY:oldKey, APP_BASE_URL:oldUrl})) value === undefined ? delete process.env[key] : process.env[key] = value;
+  }
+});
+
+test("delivery orders pay for the goods now; the delivery partner and fee are arranged after checkout", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldKey = process.env.PAYSTACK_SECRET_KEY;
+  const oldUrl = process.env.APP_BASE_URL;
+  try {
+    process.env.PAYSTACK_SECRET_KEY = "sk_live_fixture_not_real";
+    process.env.APP_BASE_URL = "https://onefarmtech.com";
+    const calls = [];
+    globalThis.fetch = async (url, request) => {
+      const payload = JSON.parse(request.body);
+      calls.push(payload);
+      return Response.json({status:true, data:{reference:payload.reference, authorization_url:"https://checkout.paystack.com/fixture-delivery"}});
+    };
+    const token = issueShopAccess(phone);
+    const cart = (await shopProducts()).filter(row => row.unitPrice !== null).map(row => ({...row, quantity: 1}));
+    const send = body => POST(new Request("https://onefarmtech.com/api/shop/order", {
+      method:"POST", headers:{"content-type":"application/json", authorization:`Bearer ${token}`},
+      body:JSON.stringify({name:"Delivery Buyer", delivery:"Delivery", area:"Wuse, Abuja", cart, payNow:true, ...body}),
+    }));
+    assert.equal((await send({email:"not-an-email"})).status, 400);
+    assert.equal(calls.length, 0);
+    const response = await send({email:"buyer@example.test"});
+    assert.equal(response.status, 200);
+    const {payment} = await response.json();
+    assert.equal(payment.paymentUrl, "https://checkout.paystack.com/fixture-delivery");
+    assert.equal(payment.amount, shopSubtotal(cart));
+    const order = payable.at(-1);
+    assert.equal(order.deliveryMethod, "Delivery partner");
+    assert.equal(order.deliveryFee, 0);
+    assert.equal(order.totalAmount, shopSubtotal(cart));
+    assert.equal(order.delivery.create.deliveryAddress, "Wuse, Abuja");
+    assert.equal(order.delivery.create.deliveryFee, 0);
+    assert.deepEqual(calls.map(row => row.amount), [shopSubtotal(cart) * 100]);
   } finally {
     globalThis.fetch = oldFetch;
     for (const [key,value] of Object.entries({PAYSTACK_SECRET_KEY:oldKey, APP_BASE_URL:oldUrl})) value === undefined ? delete process.env[key] : process.env[key] = value;

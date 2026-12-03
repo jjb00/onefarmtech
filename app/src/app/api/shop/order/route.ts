@@ -40,7 +40,13 @@ export async function POST(request: Request) {
     // Paystack is only offered when live payments are configured. Otherwise the
     // order is still placed and the team sends the payment link on WhatsApp,
     // so a buyer never hits a dead end at the last step.
-    if (liveShopPayments() && delivery === "Pickup" && cart.lines.every(row => row.unitPrice !== null && row.unitPrice > 0)) {
+    if (liveShopPayments() && cart.lines.every(row => row.unitPrice !== null && row.unitPrice > 0)) {
+      if (delivery === "Delivery") {
+        // Goods are paid now; the buyer picks a delivery partner on WhatsApp after checkout.
+        if (!validShopEmail(email)) return reply({error: "Enter your email for Paystack."}, 400);
+        const payment = await startShopPayment({access, name, email, pickupId: "", displayedFee: 0, lines: cart.lines, deliveryArea: area});
+        return payment ? reply({payment}) : reply({error: "Paystack checkout is temporarily unavailable. No payment was taken."}, 503);
+      }
       if (!validShopEmail(email) || typeof body.pickupId !== "string" || !/^[\w-]{1,96}$/.test(body.pickupId) ||
           !Number.isSafeInteger(body.pickupFee) || body.pickupFee < 0) {
         return reply({error: "Choose a pickup location and enter your email for Paystack."}, 400);

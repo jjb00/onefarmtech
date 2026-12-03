@@ -42,6 +42,8 @@ export async function shopPaymentStatus(access: ShopAccess) {
 
 export async function startShopPayment(input: {
   access: ShopAccess; name: string; email: string; pickupId: string; displayedFee: number; lines: ShopLine[];
+  // Delivery: the goods are paid now; the delivery partner and fee are arranged after checkout.
+  deliveryArea?: string;
 }) {
   if (!liveShopPayments()) throw new ShopCheckoutConflict("Paystack checkout is temporarily unavailable. No payment was taken.");
   const code = shopOrderCode(input.access);
@@ -58,8 +60,8 @@ export async function startShopPayment(input: {
     if (await tx.orderRequest.findFirst({where: lookupShopRequest(input.access), select: {id: true}})) {
       throw new ShopCheckoutConflict("This link already sent a request. Open a new shop link to start another order.");
     }
-    const pickup = await tx.pickupLocation.findFirst({where: {id: input.pickupId, status: "Active", fee: input.displayedFee},
-      select: {name: true, address:true, fee: true}});
+    const pickup = input.deliveryArea ? {name: "", address: input.deliveryArea, fee: 0} : await tx.pickupLocation.findFirst({
+      where: {id: input.pickupId, status: "Active", fee: input.displayedFee}, select: {name: true, address:true, fee: true}});
     if (!pickup || pickup.fee < 0) throw new ShopCheckoutConflict("That pickup option changed. Reload the shop to check the current options.");
     const checked = validateShopCart(input.lines, await shopProducts(tx));
     if (!checked.ok || checked.lines.some(row => row.unitPrice === null || row.unitPrice <= 0)) {
@@ -71,7 +73,7 @@ export async function startShopPayment(input: {
       throw new ShopCheckoutConflict("This basket cannot be paid online.");
     }
     await claimLinkedBasket(tx, input.access);
-    const method = `Pickup: ${pickup.name}`;
+    const method = input.deliveryArea ? "Delivery partner" : `Pickup: ${pickup.name}`;
     await tx.order.create({data: {
       code, phone: input.access.phone, sourcePhone: input.access.phone, buyerName: input.name, buyerType: "WhatsApp buyer",
       source: "WhatsApp web shop", orderType: "WhatsApp self-service", paymentStatus: "Payment pending",
@@ -80,6 +82,8 @@ export async function startShopPayment(input: {
       items: {create: checked.lines.map(row => ({productId: row.id, name: row.name, unit: row.unit, grade: row.grade,
         quantity: row.quantity, unitPrice: row.unitPrice!, lineTotal: row.unitPrice! * row.quantity}))},
       paymentRequests: {create: {provider, reference, gatewayReference: reference, amount: totalAmount, currency: "NGN", status: "Initialising"}},
+      ...(input.deliveryArea ? {delivery: {create: {deliveryMethod: "Delivery partner (to be chosen)", deliveryFee: 0,
+        deliveryAddress: input.deliveryArea, deliveryArea: input.deliveryArea, status: "Pending assignment"}}} : {}),
     }});
     return {buyerName: input.name, amount: totalAmount};
   });

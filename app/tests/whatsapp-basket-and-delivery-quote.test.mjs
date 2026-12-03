@@ -86,6 +86,7 @@ test("the interactive delivery branch asks for the address and the checkout func
   const courierBranch = ordering.split('if (interactiveReplyId === "delivery_courier") {')[1].split('} else if')[0];
   assert.match(courierBranch, /awaiting_delivery_address/);
   assert.doesNotMatch(courierBranch, /checkoutPickup|initialisePayment/);
-  assert.match(ordering, /if \(!isPickupMethod\(delivery.method\)\) throw/);
-  assert.match(ordering, /queueWhatsAppDeliveryQuote\(prisma/);
+  assert.match(ordering, /if \(!isPickupMethod\(delivery.method\) && !input.courierAddress\) throw/);
+  // Items are paid at checkout; the delivery partner is chosen after payment.
+  assert.match(ordering, /delivery: \{method: "Delivery partner"\}, courierAddress: address/);
 });

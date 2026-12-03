@@ -7,7 +7,8 @@ import {catalogueListPage} from "@/lib/whatsapp/catalogueNavigation";
 import {readNumberedSelection} from "@/lib/whatsapp/catalogueJourney";
 import {basketButton, mainMenuButton, orderInChatButton, supportButton, sendMainMenu, sendWithMenuButtons} from "@/lib/whatsapp/menuControls";
 import {looksLikeBasketList, matchesBasketName, MAX_BASKET_LINES, MAX_BASKET_QUANTITY, parseBasketList} from "@/lib/whatsapp/basketInput";
-import {deliveryAddressFromMessage, queueWhatsAppDeliveryQuote} from "@/lib/whatsapp/deliveryQuote";
+import {deliveryAddressFromMessage} from "@/lib/whatsapp/deliveryQuote";
+import {deliveryOptionById, deliveryOptionPrefix, deliveryRangeText} from "@/lib/deliveryOptions";
 import {isWhatsAppChatOrder, queueWhatsAppProductQuote, receiveWhatsAppCatalogueOrder, receiveWhatsAppChatOrder} from "@/lib/whatsapp/productQuote";
 import {buyerChatIntent, productsMentioned} from "@/lib/whatsapp/chatIntent";
 import {readStorefrontCart} from "@/lib/whatsapp/nativeCatalogue";
@@ -177,8 +178,8 @@ async function sendDeliveryChoice(to: string) {
     body: [
       "How would you like to receive your order?",
       "",
-      "• Delivery — we deliver to you",
-      "• Pickup — choose a collection point or arrange your own transport",
+      `• Delivery — pay for your items now, then choose a delivery partner (typically ${deliveryRangeText()}, not included in your payment)`,
+      "• Pickup — collect from our office for free, or choose another collection point",
     ].join("\n"),
     buttons: DELIVERY_CHOICE_BUTTONS,
   });
@@ -221,9 +222,11 @@ async function checkoutPickup(input: {
   session: Pick<NonNullable<Awaited<ReturnType<typeof getOrderSession>>>, "id" | "step" | "updatedAt">;
   profileName?: string | null;
   delivery: {method: string; fee?: number};
+  // Delivery orders: items are paid now; the delivery partner is chosen on WhatsApp after payment.
+  courierAddress?: string;
 }) {
   const {cart, delivery} = input;
-  if (!isPickupMethod(delivery.method)) throw new Error("Courier orders require a delivery quote before checkout.");
+  if (!isPickupMethod(delivery.method) && !input.courierAddress) throw new Error("Courier orders need a delivery address before checkout.");
 
   if (!cart.length) {
     await sendCartReview(input.to, []);
@@ -257,6 +260,9 @@ async function checkoutPickup(input: {
       fulfilmentStatus: initialFulfilmentStatus(delivery.method, "WhatsApp order received"),
       deliveryMethod: delivery.method,
       deliveryFee,
+      ...(input.courierAddress ? {deliveryNote: input.courierAddress, delivery: {create: {
+        customerId: input.customerId, deliveryMethod: "Delivery partner (to be chosen)", deliveryFee: 0,
+        deliveryAddress: input.courierAddress, deliveryArea: input.courierAddress, status: "Pending assignment"}}} : {}),
       source: "WhatsApp",
       sourcePhone: input.from,
       subtotal,
@@ -309,9 +315,14 @@ async function checkoutPickup(input: {
     Sentry.captureException(error, {tags: {component: "whatsapp-checkout-payment-link"}, extra: {orderCode: order.code, detail}});
   }
 
-  const deliveryLine = deliveryFee
-    ? `${delivery.method} (${formatWhatsAppNaira(deliveryFee)}) — Total: ${formatWhatsAppNaira(totalAmount)}`
-    : `${delivery.method} — Total: ${formatWhatsAppNaira(totalAmount)}`;
+  const deliveryLine = input.courierAddress
+    ? `Delivery to ${input.courierAddress} — Items total: ${formatWhatsAppNaira(totalAmount)} (delivery fee not included)`
+    : deliveryFee
+      ? `${delivery.method} (${formatWhatsAppNaira(deliveryFee)}) — Total: ${formatWhatsAppNaira(totalAmount)}`
+      : `${delivery.method} — Total: ${formatWhatsAppNaira(totalAmount)}`;
+  const afterPayment = input.courierAddress
+    ? [`After you pay, you’ll choose a delivery partner here (typically ${deliveryRangeText()}), or you can collect from our office for free.`, ""]
+    : [];
 
   await sendMainMenu(input.to, paymentUrl
       ? [
@@ -322,6 +333,7 @@ async function checkoutPickup(input: {
           "",
           `Estimated fulfilment: ${label}.`,
           "",
+          ...afterPayment,
           `Pay now: ${paymentUrl}`,
         ].join("\n")
       : [
@@ -534,7 +546,7 @@ export async function handleInteractiveOrderingMessage(input: {
 
       if (interactiveReplyId === "delivery_courier") {
         await upsertOrderSession({phone: from, step: "awaiting_delivery_address", customerId});
-        await sendWithMenuButtons(from, "Send your delivery address with the street, area and city. The team will confirm availability and the delivery fee before sending a payment link.", [basketButton, supportButton, mainMenuButton]);
+        await sendWithMenuButtons(from, `Send your delivery address with the street, area and city. You’ll pay for your items next, then choose a delivery partner (typically ${deliveryRangeText()}, paid separately).`, [basketButton, supportButton, mainMenuButton]);
       } else if (interactiveReplyId === "delivery_pickup") {
         await upsertOrderSession({phone: from, step: "awaiting_pickup_location", customerId});
         await sendPickupLocationList(from);
@@ -579,6 +591,25 @@ export async function handleInteractiveOrderingMessage(input: {
           fee: location.fee,
         },
       });
+      return {handled: true};
+    }
+
+    if (interactiveReplyId.startsWith(deliveryOptionPrefix)) {
+      const option = deliveryOptionById(interactiveReplyId.slice(deliveryOptionPrefix.length));
+      const awaiting = option ? await prisma.order.findFirst({
+        where: {phone: from, paymentStatus: {not: "Payment pending"}, delivery: {is: {deliveryMethod: {startsWith: "Delivery partner"}}}},
+        orderBy: {createdAt: "desc"}, select: {code: true, delivery: {select: {id: true}}},
+      }) : null;
+      if (!option || !awaiting?.delivery) {
+        await sendWithMenuButtons(from, "I couldn’t find a paid delivery order waiting for a delivery partner. The team can help.", [supportButton, mainMenuButton]);
+        return {handled: true};
+      }
+      await prisma.delivery.update({where: {id: awaiting.delivery.id}, data: {deliveryMethod: `Delivery partner: ${option.name}`}});
+      await sendWithMenuButtons(from, [
+        `Noted for order ${awaiting.code}: ${option.name}.`,
+        "",
+        `Typical fee ${formatWhatsAppNaira(option.min)}–${formatWhatsAppNaira(option.max)} (${option.timing}). We’ll confirm the exact fee for your address here before booking.`,
+      ].join("\n"), [{id: "menu_track", title: "Track my order"}, supportButton, mainMenuButton]);
       return {handled: true};
     }
 
@@ -670,20 +701,7 @@ export async function handleInteractiveOrderingMessage(input: {
       return {handled: true};
     }
     if (!await confirmCurrentBasket(from, customerId, cart)) return {handled: true};
-    const customer = customerId ? await prisma.customer.findUnique({where: {id: customerId}, select: {name: true, buyerType: true}}) : null;
-    const request = await queueWhatsAppDeliveryQuote(prisma, {
-      sessionId: session.id,
-      sessionUpdatedAt: session.updatedAt,
-      buyerName: customer?.name || input.profileName || "WhatsApp buyer",
-      buyerType: customer?.buyerType || "WhatsApp buyer",
-      phone: from,
-      address,
-      items: cart.map((item) => `${item.quantity} ${item.unit} ${cartItemName(item)}`).join("\n"),
-    });
-    if (request) {
-      await sendMainMenu(from, `Your delivery request is with the team.\n\n${cartSummary(cart)}\n\nThe delivery fee is pending. We’ll confirm availability and the full total before sending a payment link.`)
-        .catch((error: unknown) => Sentry.captureException(error, {tags: {component: "whatsapp-delivery-quote-reply"}, extra: {requestId: request.id}}));
-    }
+    await checkoutPickup({to: from, from, customerId, cart, session, profileName: input.profileName, delivery: {method: "Delivery partner"}, courierAddress: address});
     return {handled: true};
   }
 

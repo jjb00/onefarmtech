@@ -123,10 +123,17 @@ test("a typed basket still supports existing pickup checkout and payment", async
     await tap("cart_checkout");
     await tap("delivery_courier");
     await say("12 Market Road, Wuse, Abuja");
-    assert.equal(state.requests[1].source,"WhatsApp delivery quote");
-    assert.match(state.requests[1].items,/2 basket Tomatoes\n1 crate Eggs/);
-    assert.equal(state.orders.length,1);
-    assert.equal(state.payments.length,1);
+    // Delivery: items are paid at checkout, the delivery partner is chosen after payment.
+    assert.equal(state.requests.length,1);
+    assert.equal(state.orders.length,2);
+    const courier = state.orders[1];
+    assert.equal(courier.deliveryMethod,"Delivery partner");
+    assert.equal(courier.totalAmount,36500);
+    assert.equal(courier.deliveryFee,0);
+    assert.equal(courier.delivery.create.deliveryAddress,"12 Market Road, Wuse, Abuja");
+    assert.equal(state.payments.length,2);
+    assert.match(last().body.text,/delivery fee not included/);
+    assert.match(last().body.text,/choose a delivery partner/);
     assert.deepEqual(state.errors,[]);
   } finally {
     globalThis.fetch = f;

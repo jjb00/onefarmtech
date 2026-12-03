@@ -3,6 +3,7 @@
 import {useEffect, useState, type FormEvent} from "react";
 import {maxShopLines, maxShopQuantity, shopNaira, shopSubtotal, type ShopLine, type ShopPickup, type ShopProduct} from "@/lib/shopCart";
 import {retailChatUrl, supportChatUrl} from "@/lib/shopLinks";
+import {deliveryRangeText} from "@/lib/deliveryOptions";
 
 const primary = "inline-flex min-h-12 items-center justify-center rounded-xl bg-[#185a34] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#114326] disabled:opacity-50";
 const inputClass = "mt-1 block min-h-11 w-full rounded-lg border border-[#a9b8aa] bg-white px-3 py-2";
@@ -57,13 +58,14 @@ export default function ShopCart({products, token, initialReference, initialPaym
   const count = lines.reduce((n, item) => n + item.quantity, 0);
   const subtotal = shopSubtotal(lines);
   const quote = lines.some(item => item.unitPrice === null);
-  const pricedPickup = delivery === "Pickup" && !quote;
   // Online payment only when Paystack is live and every price is confirmed; otherwise the
-  // order is placed and the team sends the payment link on WhatsApp.
-  const canPay = pricedPickup && paymentAvailable;
+  // order is placed and the team sends the payment link on WhatsApp. For delivery, the items
+  // are paid now and a delivery partner is chosen on WhatsApp afterwards.
+  const canPay = !quote && paymentAvailable;
   const pickup = pickups.find(item => item.id === pickupId);
   const totalText = quote && subtotal === 0 ? "To confirm" : shopNaira.format(subtotal);
-  const payTotal = canPay && pickup ? shopNaira.format(subtotal + pickup.fee) : "";
+  const readyToPay = canPay && (delivery === "Delivery" || Boolean(pickup));
+  const payTotal = readyToPay ? shopNaira.format(subtotal + (delivery === "Pickup" && pickup ? pickup.fee : 0)) : "";
   const hasCart = lines.length > 0;
   const showCart = !payment && !reference;
   useEffect(() => {
@@ -210,25 +212,28 @@ export default function ShopCart({products, token, initialReference, initialPaym
               <fieldset>
                 <legend className="text-sm font-semibold">Delivery or pickup?</legend>
                 <div className="mt-1 flex gap-5 text-sm">
-                  {(["Delivery", "Pickup"] as const).map(option => <label key={option} className="flex min-h-10 items-center gap-2"><input type="radio" name="delivery" checked={delivery === option} onChange={() => setDelivery(option)} />{option}</label>)}
+                  {(["Delivery", "Pickup"] as const).map(option => <label key={option} className="flex min-h-10 items-center gap-2"><input type="radio" name="delivery" checked={delivery === option} onChange={() => setDelivery(option)} />{option === "Pickup" ? "Pick up · free at our office" : "Delivery partner"}</label>)}
                 </div>
               </fieldset>
-              {delivery === "Delivery" && <label className="block text-sm font-semibold">Area and city<input className={inputClass} required maxLength={150} placeholder="e.g. Wuse, Abuja" value={area} onChange={event => setArea(event.target.value)} /></label>}
+              {delivery === "Delivery" && <>
+                <label className="block text-sm font-semibold">Delivery address (area and city)<input className={inputClass} required maxLength={150} placeholder="e.g. Lekki Phase 1, Lagos" value={area} onChange={event => setArea(event.target.value)} /></label>
+                <p className="rounded-lg bg-[#eef5eb] p-3 text-xs leading-5 text-[#2b4a35]">Delivery partners typically charge <strong>{deliveryRangeText()}</strong> depending on distance. It isn’t included in what you pay now. After checkout we’ll show you the partner options on WhatsApp. Prefer to save? Pick up from our office for free.</p>
+              </>}
               {delivery === "Pickup" && pickups.length > 0 && <label className="block text-sm font-semibold">Pickup location
                 <select className={inputClass} required value={pickupId} onChange={event => setPickupId(event.target.value)}>
                   {pickups.map(item => <option key={item.id} value={item.id}>{item.name} · {item.area} · {item.fee ? shopNaira.format(item.fee) : "Free"}</option>)}
                 </select></label>}
-              {canPay && pickup && <>
+              {readyToPay && <>
                 <label className="block text-sm font-semibold">Email for your payment receipt<input type="email" className={inputClass} autoComplete="email" required maxLength={254} value={email} onChange={event => setEmail(event.target.value)} /></label>
-                <div className="flex justify-between gap-2 font-bold"><span>Total to pay</span><span>{payTotal}</span></div>
+                <div className="flex justify-between gap-2 font-bold"><span>{delivery === "Delivery" ? "Items total to pay" : "Total to pay"}</span><span>{payTotal}</span></div>
               </>}
               <button type="submit" className={`${primary} w-full`} disabled={sending}>
-                {sending ? (canPay ? "Opening Paystack…" : "Placing order…") : canPay ? `Pay ${payTotal} with Paystack` : "Place order"}
+                {sending ? (canPay ? "Opening Paystack…" : "Placing order…") : readyToPay ? `Pay ${payTotal} with Paystack` : "Place order"}
               </button>
-              <p className="text-center text-xs text-[#48594d]">{canPay
-                ? "You’ll pay securely on Paystack. Your order is confirmed on WhatsApp."
-                : delivery === "Delivery" ? "We’ll confirm your delivery fee and total, then send your payment link on WhatsApp."
-                  : "We’ll confirm your total, then send your payment link on WhatsApp. Nothing is charged yet."}</p>
+              <p className="text-center text-xs text-[#48594d]">{readyToPay
+                ? delivery === "Delivery" ? "You’ll pay securely on Paystack, then choose your delivery partner on WhatsApp."
+                  : "You’ll pay securely on Paystack. Your order is confirmed on WhatsApp."
+                : "We’ll confirm your total, then send your payment link on WhatsApp. Nothing is charged yet."}</p>
             </form>
           )}
         </>}

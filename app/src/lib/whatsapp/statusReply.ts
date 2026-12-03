@@ -2,6 +2,7 @@ import {prisma} from "@/lib/prisma";
 import {sendWhatsAppAdminAlertTemplate, sendWhatsAppTextMessage} from "@/lib/whatsapp/provider";
 import {formatWhatsAppNaira} from "@/lib/whatsapp/productCatalogue";
 import {isPickupMethod} from "@/lib/orderStatusRules.js";
+import {deliveryOptionButtons, deliveryOptionsMessage} from "@/lib/deliveryOptions";
 import {mainMenuButton, supportButton, trackButton, sendWithMenuButtons} from "./menuControls";
 
 async function findOrderForWhatsApp(input: {to: string; customerId: string | null; code?: string}) {
@@ -97,7 +98,7 @@ export async function sendPaymentConfirmationWhatsApp(order: {
   const pickup = isPickupDeliveryMethod(order.deliveryMethod);
   const nextStep = pickup
     ? "The team will confirm your pickup location and timing shortly."
-    : "The team will confirm your delivery timing shortly.";
+    : "Next, choose how your order gets to you.";
 
   const body = [
     `Payment received for order ${order.code} ✅`,
@@ -107,7 +108,13 @@ export async function sendPaymentConfirmationWhatsApp(order: {
     nextStep,
   ].join("\n");
 
-  await sendWithMenuButtons(order.phone, body, [trackButton, supportButton, mainMenuButton]);
+  if (pickup) {
+    await sendWithMenuButtons(order.phone, body, [trackButton, supportButton, mainMenuButton]);
+    return;
+  }
+  // Delivery: goods are paid, the delivery partner is chosen now (fee not included in the payment).
+  await sendWhatsAppTextMessage({to: order.phone, body});
+  await sendWithMenuButtons(order.phone, deliveryOptionsMessage(), deliveryOptionButtons);
 }
 
 /**
