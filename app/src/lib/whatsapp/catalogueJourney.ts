@@ -190,8 +190,8 @@ export function browseOrderMenu(products: Item[], input: {category?: string; pag
   const title = group?.[1] || "Categories";
   const productRows = group ? entries.map(row => ({...row, id: `shop_add:${group[0]}:${page}:${row.id}`})) : entries;
   const action = group
-    ? "Choose a product to add one pack. Choose it again for another, or open View basket when you’re ready."
-    : "Choose a category, then add products from any category to one basket.";
+    ? "Choose a product to add one pack. Choose it again for another, or open View basket when you’re ready. Faster: type your whole list, like “2 baskets tomatoes, 1 crate eggs”."
+    : "Choose a category, then add products from any category to one basket. Faster: type your whole list, like “2 baskets tomatoes, 1 crate eggs”.";
   return {
     header: group?.[1] || "OneFarmTech",
     body: [input.notice, action].filter(Boolean).join("\n\n"),

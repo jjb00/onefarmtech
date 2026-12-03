@@ -8,7 +8,7 @@ export const browseButton = {id: "menu_browse", title: "Browse & Order"};
 export const orderInChatButton = browseButton;
 
 export async function sendMainMenu(to: string, body?: string, hasBasket = false) {
-  await sendWithMenuButtons(to, body || "Welcome to OneFarmTech 🌱\nWhat would you like to do?", [
+  await sendWithMenuButtons(to, body || "Welcome to OneFarmTech 🌱\n\nTap Browse & Order to pick everything in one go, or just type what you need, like “2 baskets tomatoes, 1 crate eggs”. You can also ask me about prices, delivery or payment.", [
     browseButton,
     hasBasket ? {id: "shop_view", title: "View existing basket"} : trackButton,
     supportButton,

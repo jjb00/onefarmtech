@@ -9,6 +9,7 @@ import {basketButton, mainMenuButton, orderInChatButton, supportButton, sendMain
 import {looksLikeBasketList, matchesBasketName, MAX_BASKET_LINES, MAX_BASKET_QUANTITY, parseBasketList} from "@/lib/whatsapp/basketInput";
 import {deliveryAddressFromMessage} from "@/lib/whatsapp/deliveryQuote";
 import {deliveryOptionById, deliveryOptionPrefix, deliveryRangeText} from "@/lib/deliveryOptions";
+import {deliveryAnswer, howToAnswer, paymentAnswer, pickupAnswer} from "@/lib/whatsapp/faqReplies";
 import {isWhatsAppChatOrder, queueWhatsAppProductQuote, receiveWhatsAppCatalogueOrder, receiveWhatsAppChatOrder} from "@/lib/whatsapp/productQuote";
 import {buyerChatIntent, productsMentioned} from "@/lib/whatsapp/chatIntent";
 import {readStorefrontCart} from "@/lib/whatsapp/nativeCatalogue";
@@ -660,7 +661,15 @@ export async function handleInteractiveOrderingMessage(input: {
     return {handled: true};
   }
   if (chat.kind === "delivery-enquiry") {
-    await sendWithMenuButtons(from, "Delivery availability and fees depend on your address. Send your items and quantities first, then choose Delivery so the team can confirm the fee before you pay.", [cart.length ? basketButton : orderInChatButton, supportButton]);
+    await sendWithMenuButtons(from, deliveryAnswer(), [cart.length ? basketButton : orderInChatButton, supportButton]);
+    return {handled: true};
+  }
+  if (chat.kind === "faq") {
+    const answer = chat.topic === "payment" ? paymentAnswer()
+      : chat.topic === "how-to" ? howToAnswer()
+      : pickupAnswer(await prisma.pickupLocation.findMany({where: {status: "Active"}, orderBy: [{area: "asc"}, {name: "asc"}],
+        select: {name: true, area: true, address: true, fee: true}}).catch(() => []));
+    await sendWithMenuButtons(from, answer, [cart.length ? basketButton : orderInChatButton, supportButton]);
     return {handled: true};
   }
   if (chat.kind === "acknowledgement") return {handled: true};

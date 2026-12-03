@@ -6,6 +6,7 @@ export type BuyerChatIntent =
   | {kind: "product-enquiry"; topic: "price" | "availability"}
   | {kind: "order-status"; code?: string}
   | {kind: "delivery-enquiry"}
+  | {kind: "faq"; topic: "payment" | "pickup" | "how-to"}
   | {kind: "acknowledgement"}
   | {kind: "unclear"};
 
@@ -21,9 +22,12 @@ export function buyerChatIntent(input: string): BuyerChatIntent {
       /\b(?:track my order|(?:status|update) (?:of|on) (?:my|the) order|where(?:'s| is) my (?:order|delivery)|when (?:will|does) my (?:order|delivery) (?:arrive|come)|(?:have you|did you) (?:received?|see|get) my payment|my (?:order|delivery) (?:hasn't|has not) arrived)\b/.test(key)) {
     return {kind: "order-status", ...(code ? {code} : {})};
   }
-  if (/\b(?:do you deliver|can you deliver|delivery (?:charge|cost|fee|areas?)|how much (?:is|for) delivery|where do you deliver)\b/.test(key)) return {kind: "delivery-enquiry"};
+  if (/\b(?:do you deliver|can you deliver|delivery (?:charges?|costs?|fees?|areas?|prices?|options?|partners?)|how much (?:is|for) delivery|where do you deliver|how long (?:does|will|is) (?:the )?delivery|delivery (?:time|timing)|how (?:fast|soon) (?:do|can) you deliver)\b/.test(key)) return {kind: "delivery-enquiry"};
   if (/^(?:(?:i(?:'d| would) like to|i (?:want|need) to|can i|how (?:can|do) i)\s+)?(?:place (?:an?|my) order|order(?: produce)?|browse(?: produce| products)?)[.!?]?$/i.test(key) ||
       /^(?:what(?:'s| is) available(?: today)?|(?:show me |send me )?(?:the |your )?(?:catalogue|catalog|product list))[.!?]?$/i.test(key)) return {kind: "catalogue"};
+  if (/^(?:pay|payment|pay now)[.!?]?$/.test(key) || /\b(?:how (?:do|can|will|should) i pay|how (?:to|do (?:you|i)) pay|payment (?:method|option|link)s?|(?:can|do) (?:i|you) (?:pay|accept)|pay on delivery|cash on delivery|where (?:do|can) i pay|which payment)\b/.test(key)) return {kind: "faq", topic: "payment"};
+  if (/\b(?:pick ?up|collect(?:ion)?|office address|where (?:are you|is your (?:office|shop|hub))|your (?:office|address|location))\b/.test(key)) return {kind: "faq", topic: "pickup"};
+  if (/\b(?:how (?:does|do) (?:this|it|ordering|the order(?:ing)?|you) work|how (?:do|can|to) i (?:start|get started|buy)|help me order|what can you do|what can i (?:do|order)|how to order)\b/.test(key) || /^(?:help|menu|options|info)[.!?]?$/.test(key)) return {kind: "faq", topic: "how-to"};
   if (/\b(?:how much|price(?:s| of)?|cost(?:s| of)?)\b/.test(key)) return {kind: "product-enquiry", topic: "price"};
   if (/\b(?:do you (?:have|sell|stock)|have you got|in stock|available|availability)\b/.test(key)) return {kind: "product-enquiry", topic: "availability"};
 

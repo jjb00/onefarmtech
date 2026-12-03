@@ -7,7 +7,9 @@ const key = (secret: string) => createHmac("sha256", secret).update("onefarmtech
 type BasketLink = {id: string; version: number};
 export type ShopAccess = {phone: string; linkId: string; basket?: BasketLink};
 
-export function issueShopAccess(phone: string, secret = process.env.WHATSAPP_APP_SECRET, now = Date.now(), basket?: BasketLink) {
+export function issueShopAccess(rawPhone: string, secret = process.env.WHATSAPP_APP_SECRET, now = Date.now(), basket?: BasketLink) {
+  // WhatsApp ids arrive as country-coded digits; accept them with or without the leading plus.
+  const phone = /^[1-9]\d{7,14}$/.test(rawPhone) ? `+${rawPhone}` : rawPhone;
   if (!secret || !phonePattern.test(phone)) return null;
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key(secret), iv);

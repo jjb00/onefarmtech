@@ -5,9 +5,10 @@ import {MAX_BASKET_LINES, MAX_BASKET_QUANTITY} from "@/lib/whatsapp/basketInput"
 import {browseOrderMenu} from "@/lib/whatsapp/catalogueJourney";
 import {catalogueListPage} from "@/lib/whatsapp/catalogueNavigation";
 import {browseButton, sendMainMenu, sendWithMenuButtons, supportButton} from "@/lib/whatsapp/menuControls";
-import {cartTotal, getOrderSession, SESSION_TTL_MS, type WhatsAppCartItem} from "@/lib/whatsapp/orderSession";
+import {cartTotal, getOrderSession, SESSION_TTL_MS, upsertOrderSession, type WhatsAppCartItem} from "@/lib/whatsapp/orderSession";
 import {formatWhatsAppNaira, liveWhatsAppCatalogue} from "@/lib/whatsapp/productCatalogue";
 import {receiveWhatsAppCatalogueOrder} from "@/lib/whatsapp/productQuote";
+import {recordOperationalEvent} from "@/lib/operationalEvents";
 import {sendWhatsAppListMessage, sendWhatsAppTextMessage, sendWhatsAppUrlButton} from "@/lib/whatsapp/provider";
 
 type Basket = Awaited<ReturnType<typeof getOrderSession>>;
@@ -27,7 +28,7 @@ export async function sendMultiProductShop(to: string, basket?: Basket, checkout
     const current = basket === undefined ? await getOrderSession(to) : basket;
     const snapshot = current?.cart.length ? {id: current.id, version: current.updatedAt.getTime()} : undefined;
     const access = issueShopAccess(to, undefined, Date.now(), snapshot);
-    if (!access) return false;
+    if (!access) throw new Error("Could not create a shop access token for this phone number");
     const url = new URL("https://onefarmtech.com/shop");
     url.searchParams.set("access", access);
     if (checkout) url.hash = "cart";
@@ -39,8 +40,13 @@ export async function sendMultiProductShop(to: string, basket?: Basket, checkout
       await sendWhatsAppTextMessage({to, body: `${body}\n${url.href}`, previewUrl: false});
     }
     return true;
-  } catch {
-    Sentry.captureMessage("WhatsApp multi-product shop link could not be sent", {tags: {component: "whatsapp-shop-link"}});
+  } catch (error) {
+    // Never swallow this silently: the buyer falls back to in-chat ordering, so staff need to see why.
+    Sentry.captureException(error, {tags: {component: "whatsapp-shop-link"}});
+    await recordOperationalEvent({
+      category: "WhatsApp shop link", severity: "Error",
+      summary: `Shop link could not be sent: ${error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 200) : "unknown error"}`,
+    }).catch(() => {});
     return false;
   }
 }
@@ -93,7 +99,11 @@ async function sendShopBasket(to: string, basket: Basket, notice?: string) {
     return;
   }
   const lines = basket.cart.map(row => `${row.quantity} ${row.unit} · ${label(row)} — ${row.quoteOnly ? "Price to confirm" : formatWhatsAppNaira(row.unitPrice * row.quantity)}`);
-  const summary = [notice, "Your basket:", lines.join("\n"), "We’ll confirm availability, delivery or pickup, and the total before taking payment."].filter(Boolean).join("\n\n");
+  const needsQuote = basket.cart.some(row => row.quoteOnly || row.unitPrice <= 0);
+  const next = needsQuote
+    ? "Some prices need confirming, so we’ll confirm your total with you before payment."
+    : `Items subtotal: ${formatWhatsAppNaira(cartTotal(basket.cart))}\nTap Place order to choose pickup or delivery and pay.`;
+  const summary = [notice, "Your basket:", lines.join("\n"), next].filter(Boolean).join("\n\n");
   const place = {id: `shop_submit:${basket.id}:${basket.updatedAt.getTime()}`, title: "Place order"};
   // Meta caps button bodies at 1024 characters.
   if (summary.length > 1024) {
@@ -197,9 +207,15 @@ export async function handleBrowseOrderReply(input: {
       return true;
     }
     if (await sendMultiProductShop(from, basket, true)) return true;
+    // The shop page could not be sent. Do not dead-end: finish the order right here in chat.
+    // (cart_checkout and cart_quote are handled by the in-chat ordering flow.)
     if (process.env.WHATSAPP_APP_SECRET && process.env.WHATSAPP_WEB_SHOP_ENABLED !== "0") {
-      await sendWithMenuButtons(from, "We couldn’t open checkout. Your basket is saved. Try again or contact us for help.", [
-        {id, title: "Try checkout again"}, supportButton,
+      const needsQuote = basket.cart.some(row => row.quoteOnly || row.unitPrice <= 0);
+      await upsertOrderSession({phone: from, step: "cart_review", cart: basket.cart, customerId});
+      await sendWithMenuButtons(from, needsQuote
+        ? "The shop page didn’t open, so let’s finish here in chat. Some prices need confirming, so tap Request a quote and the team will come back with your total."
+        : "The shop page didn’t open, so let’s finish here in chat. Tap Checkout to choose pickup or delivery and get your payment link.", [
+        needsQuote ? {id: "cart_quote", title: "Request a quote"} : {id: "cart_checkout", title: "Checkout"}, browseButton, supportButton,
       ]);
       return true;
     }
