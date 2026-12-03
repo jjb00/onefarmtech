@@ -1,13 +1,11 @@
 import Link from "next/link";
-import {buildWhatsAppLink} from "@/lib/whatsapp";
-
-const whatsappOrderHref = buildWhatsAppLink(encodeURIComponent("Hi OneFarmTech, I'd like to place an order."));
+import {retailChatUrl} from "@/lib/shopLinks";
 
 const sections = [
   {
     title: "Start",
     links: [
-      {label: "Order on WhatsApp", href: whatsappOrderHref, primary: true, external: true},
+      {label: "Order on WhatsApp", href: retailChatUrl, primary: true, external: true},
       {label: "Products", href: "/products"},
       {label: "Exports", href: "/exports"},
       {label: "Order form", href: "/order-request"},

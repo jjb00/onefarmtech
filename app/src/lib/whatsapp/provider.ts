@@ -1,6 +1,7 @@
 type WhatsAppTextInput = {
   to: string;
   body: string;
+  previewUrl?: boolean;
 };
 
 type WhatsAppSendResult = {
@@ -77,7 +78,7 @@ export async function sendWhatsAppTextMessage(
         to,
         type: "text",
         text: {
-          preview_url: true,
+          preview_url: input.previewUrl ?? true,
           body: input.body,
         },
       }),
@@ -180,6 +181,24 @@ export async function sendWhatsAppButtonsMessage(input: {
 }
 
 export type WhatsAppListRow = {id: string; title: string; description?: string};
+export async function sendWhatsAppUrlButton(input: {to: string; body: string; label: string; url: string}) {
+  const {accessToken, phoneNumberId, apiVersion} = getMetaConfig();
+  const response = await fetch(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {
+    method: "POST",
+    headers: {Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json"},
+    body: JSON.stringify({
+      messaging_product: "whatsapp", recipient_type: "individual", to: normaliseWhatsAppPhone(input.to), type: "interactive",
+      interactive: {type: "cta_url", body: {text: input.body.slice(0, 1024)},
+        action: {name: "cta_url", parameters: {display_text: input.label.slice(0, 20), url: input.url}}},
+    }),
+    signal: AbortSignal.timeout(8_000),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.messages?.[0]?.id) {
+    throw new WhatsAppProviderError("WhatsApp rejected the shop button.", {httpStatus: response.status, code: Number(result?.error?.code) || undefined});
+  }
+}
+
 export type WhatsAppListSection = {title: string; rows: WhatsAppListRow[]};
 
 export async function sendWhatsAppListMessage(input: {
@@ -258,6 +277,7 @@ export async function sendWhatsAppListMessage(input: {
 export async function sendWhatsAppNativeCatalogue(input: {
   to: string;
   catalogueId: string;
+  page?: {index: number; total: number};
   sections: Array<{title: string; retailerIds: string[]}>;
 }): Promise<WhatsAppSendResult> {
   const count = input.sections.reduce((sum, section) => sum + section.retailerIds.length, 0);
@@ -275,8 +295,8 @@ export async function sendWhatsAppNativeCatalogue(input: {
       type: "interactive",
       interactive: {
         type: "product_list",
-        header: {type: "text", text: "OneFarmTech produce"},
-        body: {text: "Tap products and choose quantities, then send your cart to review it here. Want something else? Send the product name, or type ‘full list’."},
+        header: {type: "text", text: input.page && input.page.total > 1 ? `OneFarmTech produce · ${input.page.index + 1}/${input.page.total}` : "OneFarmTech produce"},
+        body: {text: "Open the products, add the items and quantities you want, then send your basket here. We’ll confirm prices and availability before payment. If photos don’t open, send “browse list” for tappable categories."},
         action: {
           catalog_id: input.catalogueId,
           sections: input.sections.map(({title, retailerIds}) => ({title, product_items: retailerIds.map((id) => ({product_retailer_id: id}))})),
@@ -290,6 +310,51 @@ export async function sendWhatsAppNativeCatalogue(input: {
     throw new WhatsAppProviderError("WhatsApp could not send the native catalogue.", {httpStatus: response.status, code: Number(payload?.error?.code) || undefined});
   }
   return {provider: "Meta WhatsApp Cloud API", status: "Sent", httpStatus: response.status, normalizedTo: to, messageType: "text", messageId: payload.messages[0].id, raw: payload};
+}
+
+export async function sendWhatsAppStorefront(input: {to: string; thumbnailRetailerId: string}): Promise<WhatsAppSendResult> {
+  const {accessToken, phoneNumberId, apiVersion} = getMetaConfig();
+  const to = normaliseWhatsAppPhone(input.to);
+  const response = await fetch(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {
+    method: "POST",
+    headers: {Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json"},
+    body: JSON.stringify({
+      messaging_product: "whatsapp", recipient_type: "individual", to, type: "interactive",
+      interactive: {
+        type: "catalog_message",
+        body: {text: "Open the catalogue, add all the products you need, then send one basket. We’ll check your items and prices before payment. If the cards don’t load, type ‘browse list’."},
+        action: {name: "catalog_message", parameters: {thumbnail_product_retailer_id: input.thumbnailRetailerId}},
+      },
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload?.messages?.[0]?.id) {
+    throw new WhatsAppProviderError("WhatsApp could not open the native catalogue.", {httpStatus: response.status, code: Number(payload?.error?.code) || undefined});
+  }
+  return {provider: "Meta WhatsApp Cloud API", status: "Sent", httpStatus: response.status, normalizedTo: to, messageType: "text", messageId: payload.messages[0].id, raw: payload};
+}
+
+export async function sendWhatsAppOrderFlow(input: {to: string; flowId: string; flowToken: string; data: Record<string, unknown>}): Promise<WhatsAppSendResult> {
+  const {accessToken, phoneNumberId, apiVersion} = getMetaConfig();
+  const to = normaliseWhatsAppPhone(input.to);
+  const response = await fetch(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {
+    method: "POST",
+    headers: {Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json"},
+    body: JSON.stringify({
+      messaging_product: "whatsapp", recipient_type: "individual", to, type: "interactive",
+      interactive: {
+        type: "flow",
+        body: {text: "Select several products in one form, then review one basket. Nothing is charged here."},
+        action: {name: "flow", parameters: {flow_message_version: "3", flow_id: input.flowId, flow_token: input.flowToken,
+          flow_cta: "Choose products", flow_action: "navigate", flow_action_payload: {screen: "ORDER", data: {...input.data, selection_token: input.flowToken}}}},
+      },
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.messages?.[0]?.id) throw new WhatsAppProviderError("WhatsApp could not send the order form.", {httpStatus: response.status, code: Number(result?.error?.code) || undefined});
+  return {provider: "Meta WhatsApp Cloud API", status: "Sent", httpStatus: response.status, normalizedTo: to, messageType: "text", messageId: result.messages[0].id, raw: result};
 }
 
 export async function sendWhatsAppPaymentTemplate(input: {to: string; buyerName: string; orderCode: string; amount: string; reference: string; paymentUrl: string}) {

@@ -1,6 +1,6 @@
-# Native WhatsApp catalogue pilot
+# WhatsApp catalogue and in-chat ordering
 
-This is a small trial of product tiles and WhatsApp's built-in cart. The default ordering flow stays unchanged until a pilot configuration is set. Only the numbers in that configuration get the new product message from the bot. This does not control whether Meta itself displays a linked catalogue on the business profile.
+**Browse & Order**, **Add items**, and a typed catalogue request send WhatsApp native multi-product messages. The bot matches live admin variants to Meta retailer IDs and groups them in up to 30 photo cards per message. It checks published, in-stock Meta products with images; if a catalogue read fails it uses the last known inventory. The optional **browse list** route opens accessible, tappable categories. Only explicitly requesting **full list** opens the numbered text version. Neither the standalone storefront nor the old WhatsApp Flow is launched by default.
 
 ## Prepare Meta
 
@@ -9,13 +9,17 @@ This is a small trial of product tiles and WhatsApp's built-in cart. The default
 3. Add or verify the item Content IDs, current NGN prices, and the catalogue ID. Suggested Content IDs for a new catalogue are `oft-tomatoes-basket`, `oft-eggs-crate`, and `oft-plantain-bunch`. Keep any existing valid Content IDs; match them exactly in the app settings.
 4. Before linking a catalogue to the live WhatsApp Business Account, review its visibility and cart settings. Meta can display items independently of the bot's pilot list. Check that this is the business and number intended for the pilot.
 
-## App settings and trial
+## App settings and verification
 
-Set `WHATSAPP_NATIVE_CATALOGUE_PILOT` on the Worker only after verifying the link and the items. The JSON has `catalogueId` (string), `recipients` (array of test WhatsApp numbers in international format), and `items` (array of objects with `productId`, `retailerId`, `section`, `unit`, and integer `priceNgn`). Look up each `productId` in the live Product table and use the exact selling variant. Treat the test number and settings as private; do not commit the filled configuration or copy access tokens into chat.
+The numbered browse path does not depend on `WHATSAPP_NATIVE_CATALOGUE_PILOT` or Meta form settings. Treat old test numbers and settings as private; do not commit the filled configuration or copy access tokens into chat.
 
-From a test number, send **Hi**, tap **Browse & Order**, add two products, and send the native cart. Verify the photos, units, and that a single basket review appears. An edited catalogue quantity replaces the matching quantity in the basket; unrelated items are retained. Sending a cart does not make an order or take payment. Stop at review during the pilot; Paystack's hosted checkout is a separate step. Send **full list** if you need the existing text catalogue.
+To verify on a phone, tap **Browse & Order**, open the products, add two different products and send the native cart. Both quantities should appear in one basket review. Pickup checkout creates one admin order with a pending payment; delivery creates a request for a delivery quote. Review alone never creates an order or charges a buyer. Meta acceptance and delivery receipts do not establish that a phone rendered the products.
 
-The featured items are checked against the live OneFarmTech catalogue when displayed and again when a cart arrives. Items with changed prices, units, or availability are not accepted from an old card. Update Meta and the pilot configuration together before advertising a changed item. If Meta rejects the message or the pilot setting is removed, the current text catalogue is used instead.
+The signed order webhook saves a readable cart to the buyer’s basket before replying. It uses verified Content IDs or Meta item IDs and checks stock, selling units and prices against live admin data. Changed prices, unclear packs and unmatched items stay visible as **To confirm**. The buyer can send the whole basket to staff using **Request a quote**, with no checkout of a partial basket. Add new Content IDs or verified pack changes to the storefront map when publishing them; this map is not automated catalogue publishing.
+
+The chat list reads admin directly when opened. Replies are checked against the list's saved product IDs. Item numbers aren't recycled within the session, and changed packs or grades are rejected until the list is reopened. Checkout uses the current price and stock. Items that need confirmation stay in the basket for a single quote.
+
+The previous [published Flow definition](whatsapp-order-flow.json) is retained for diagnosis, not sent by the bot. Meta reported Flow 2413725236030577 published and sendable, but that did not verify it opened in a buyer's WhatsApp app. Do not re-enable the form without an actual device test.
 
 ## Sync the admin catalogue in bulk
 
@@ -27,5 +31,7 @@ The bulk sync is separate from the bot and does not use or replace its WhatsApp 
 4. When the compared plan is approved, run `node scripts/sync-meta-catalogue.mjs --apply --keychain --confirm=<confirmation from the preview>`. If anything in the compared plan changed, the script requests a fresh preview. A submission receipt does not mean Meta has accepted every item; check it with `node scripts/sync-meta-catalogue.mjs --status=<handle> --keychain` and compare again.
 
 This populates Commerce Manager. Linking the catalogue to WhatsApp and enabling the in-chat pilot is separate. See [Meta catalogue permissions](https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/catalog) and [the batch upload reference](https://developers.facebook.com/documentation/ads-commerce/marketing-api/reference/product-catalog/items_batch).
+
+Optional market estimates are labelled indicative and are not checkout prices: the bot still requires a confirmed admin price for the pilot. Where an admin pack size is not defined, the market reference pack is shown in the item title and description. Disputed admin prices remain unchanged; an explicit per-item estimate can bridge them in Meta until admin resolves the conflict. On a later reviewed sync the confirmed admin price takes priority, and the importer removes its own indicative note without overwriting a manually edited description. Sync is not automatic; it uses the same preview and approval steps above.
 
 References: [Meta product and catalogue messages](https://developers.facebook.com/docs/whatsapp/guides/commerce-guides/share-products-with-customers/) · [Meta Commerce Manager](https://en-gb.facebook.com/business/learn/lessons/how-to-set-up-a-shop-in-commerce-manager)

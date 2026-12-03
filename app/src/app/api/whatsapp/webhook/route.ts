@@ -5,7 +5,9 @@ import {phoneMatchCandidates} from "@/lib/whatsapp/phone";
 import {createDraftOrderRequestFromInboundWhatsApp} from "@/lib/whatsapp/draftOrders";
 import {parseWhatsAppOrderMessage} from "@/lib/whatsapp/orderParser";
 import {handleInteractiveOrderingMessage} from "@/lib/whatsapp/interactiveOrdering";
-import {sendWithMenuButtons, supportButton} from "@/lib/whatsapp/menuControls";
+import {isWhatsAppChatOrder} from "@/lib/whatsapp/productQuote";
+import {browseOrderSubmitId} from "@/lib/whatsapp/browseOrder";
+import {basketButton, sendWithMenuButtons, supportButton} from "@/lib/whatsapp/menuControls";
 import {getOrderSession} from "@/lib/whatsapp/orderSession";
 import {handleWhatsAppSupport} from "@/lib/whatsapp/supportHandoff";
 import {recordOperationalEvent} from "@/lib/operationalEvents";
@@ -42,6 +44,7 @@ function getTextBody(message: any) {
   if (message?.type === "order") return "WhatsApp catalogue basket sent";
   if (message?.type === "button") return String(message?.button?.text || "").trim();
   if (message?.type === "interactive") {
+    if (message?.interactive?.nfm_reply) return "WhatsApp order form submitted";
     return (
       String(message?.interactive?.button_reply?.title || "").trim() ||
       String(message?.interactive?.list_reply?.title || "").trim()
@@ -471,6 +474,14 @@ async function applyDeliveryStatus(statusEvent: any) {
   });
 
   if (!message) {
+    const receipt = crypto.createHash("sha256").update(providerMessageId).digest("hex");
+    const previousStates: Record<string,string[]> = {Sent:["Open"], Delivered:["Open","Sent"], Read:["Open","Sent","Delivered"], Failed:["Open","Sent"]};
+    const codes = Array.isArray(statusEvent.errors) ? statusEvent.errors.map((e: {code?: number}) => Number(e?.code)).filter(Number.isSafeInteger).slice(0, 4) : [];
+    const tracked = await prisma.operationalEvent.updateMany({
+      where:{relatedType:"WhatsApp card receipt",relatedId:receipt,status:{in:previousStates[status]}},
+      data:{status, ...(status==="Failed" ? {severity:"Error", summary:`Meta could not deliver product cards (codes: ${codes.join(", ") || "not supplied"})`}:{})},
+    });
+    if (tracked.count) return true;
     await recordOperationalEvent({
       category: "WhatsApp webhook",
       severity: "Warning",
@@ -610,13 +621,15 @@ export async function POST(request: NextRequest) {
         body,
         messageId,
         timestamp: message?.timestamp || null,
-        raw: message,
+        raw: message.interactive?.nfm_reply ? {type: "interactive", interactive: {type: "nfm_reply"}} : message,
         parsedIntent,
       });
 
-      if (inboundLog.duplicate) continue;
+      const isDirectOrder = message.type === "order" || isWhatsAppChatOrder(message.type, body) ||
+        (message.type === "interactive" && Boolean(browseOrderSubmitId(message.interactive?.button_reply?.id)));
+      if (inboundLog.duplicate && !isDirectOrder) continue;
 
-      await recordOperationalEvent({
+      if (!inboundLog.duplicate) await recordOperationalEvent({
         category: "WhatsApp inbound",
         severity: "Info",
         summary: inboundLog.matched
@@ -628,12 +641,24 @@ export async function POST(request: NextRequest) {
         metadata: {messageId, messageType: message?.type || "unknown", matched: inboundLog.matched},
       });
 
-      const session = message.type === "interactive" ? undefined : await getOrderSession(from);
-      if (message.type !== "order" && inboundLog.recordType && inboundLog.recordId && await handleWhatsAppSupport({
+      const session = isDirectOrder || message.type === "interactive" ? undefined : await getOrderSession(from);
+      const isBasketSubmission = message.type === "interactive" && !!message.interactive?.nfm_reply;
+      if (!isDirectOrder && !isBasketSubmission && inboundLog.recordType && inboundLog.recordId && await handleWhatsAppSupport({
         from, body, message, session,
         customerId: inboundLog.customerId,
         inbound: {recordType: inboundLog.recordType, recordId: inboundLog.recordId},
       })) {
+        logged += 1;
+        continue;
+      }
+
+      // The request transaction deduplicates direct orders. If the inbound log
+      // succeeded but the request failed, allow Meta to retry the transaction.
+      if (isDirectOrder) {
+        await handleInteractiveOrderingMessage({
+          from, body, message, profileName, messageId,
+          customerId: inboundLog.customerId, replayed: inboundLog.duplicate,
+        });
         logged += 1;
         continue;
       }
@@ -678,6 +703,14 @@ export async function POST(request: NextRequest) {
         interactiveOrderingHandled = result.handled;
       } catch (error) {
         console.error("WhatsApp interactive ordering flow failed", error);
+        if (isBasketSubmission) {
+          interactiveOrderingHandled = true;
+          await recordOperationalEvent({
+            category: "WhatsApp basket", severity: "Error", summary: "Basket submission processing did not complete",
+            route: "/api/whatsapp/webhook", relatedType: inboundLog.recordType, relatedId: inboundLog.recordId,
+          });
+          await sendWithMenuButtons(from, "We received your WhatsApp cart but couldn’t finish replying. Tap View basket to check what was saved, or Talk to support. Nothing was charged.", [basketButton, supportButton]).catch(() => {});
+        }
       }
 
       // The guided ordering flow above handles buyers who are already

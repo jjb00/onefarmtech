@@ -69,7 +69,7 @@ test("both forms save one tagged enquiry for admin before notification; invalid,
 test("export desk is discoverable without replacing the WhatsApp retail link", () => {
   const code = path => readFileSync(new URL(`../src/${path}`,import.meta.url),"utf8");
   assert.match(code("app/page.tsx"),/href="\/exports"/);
-  assert.match(code("app/page.tsx"),/buildWhatsAppLink\(encodeURIComponent\("Hi OneFarmTech, I'd like to place an order\."\)\)/);
+  assert.match(code("app/page.tsx"),/href=\{retailChatUrl\}/);
   assert.match(code("components/PublicMobileMenu.tsx"),/label: "Exports", href: "\/exports"/);
   assert.match(code("app/admin/contact-enquiries/page.tsx"),/href=\{exportDeskAdminPath\}/);
   assert.match(code("components/export/ExportEnquiryPage.tsx"),/action=\{submitExportEnquiry\}/);

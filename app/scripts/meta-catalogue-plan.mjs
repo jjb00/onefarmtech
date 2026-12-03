@@ -19,6 +19,32 @@ export function imageUrl(value) {
   } catch {return null;}
 }
 
+function validRepresentativePhoto(photo) {
+  if (!photo || typeof photo !== "object" || Array.isArray(photo) || !imageUrl(photo.source) ||
+      typeof photo.credit !== "string" || !text(photo.credit) || text(photo.credit).length > 180 ||
+      typeof photo.license !== "string" || !/^(?:CC0|Public domain|Pexels License|CC BY(?:-SA)? [234][.][05](?: de)?)$/.test(photo.license)) return false;
+  return photo.license.startsWith("CC BY") ? Boolean(imageUrl(photo.licenseUrl)) : !photo.licenseUrl || Boolean(imageUrl(photo.licenseUrl));
+}
+
+function productDescription(row, representativePhoto, estimate = null) {
+  const base = estimate?.referencePack
+    ? `${text(row.name)}. Price is based on a market reference pack: ${text(estimate.referencePack)}. OneFarmTech confirms the actual selling unit before payment.`
+    : `${text(row.name)}. Sold as one ${text(row.unit)} per quantity selected.`;
+  const pricing = estimate ? " Indicative market price only. OneFarmTech confirms the price before payment." : "";
+  if (!representativePhoto) return base + pricing;
+  const {source, credit, license, licenseUrl} = representativePhoto;
+  return `${base}${pricing} Representative photo; actual produce may vary. Photo by ${text(credit)} (${license}), resized for display. Source: ${source}${licenseUrl ? `; Licence: ${licenseUrl}` : ""}`;
+}
+
+function validMarketEstimate(estimate) {
+  return estimate && typeof estimate === "object" && !Array.isArray(estimate) &&
+    price(estimate.amountNgn) && Boolean(imageUrl(estimate.source)) &&
+    typeof estimate.checkedOn === "string" && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(estimate.checkedOn) &&
+    typeof estimate.unit === "string" && Boolean(text(estimate.unit)) &&
+    (estimate.referencePack === undefined || (typeof estimate.referencePack === "string" && Boolean(text(estimate.referencePack)) && text(estimate.referencePack).length < 48)) &&
+    (estimate.allowConflictingAdmin === undefined || typeof estimate.allowConflictingAdmin === "boolean");
+}
+
 export function readMappings(config) {
   if (config?.catalogueId !== CATALOGUE_ID || !config.products || Array.isArray(config.products) || typeof config.products !== "object") throw new Error("Expected the OneFarm Products catalogue mapping.");
   const entries = Object.entries(config.products);
@@ -27,6 +53,10 @@ export function readMappings(config) {
     if (!sellerId(productId) || !item || typeof item !== "object" || Array.isArray(item) ||
         (item.retailerId !== undefined && (typeof item.retailerId !== "string" || !sellerId(item.retailerId))) ||
         (item.imageUrl !== undefined && !imageUrl(item.imageUrl)) ||
+        (item.representativePhoto !== undefined && (!item.imageUrl || !validRepresentativePhoto(item.representativePhoto))) ||
+        (item.marketEstimate !== undefined && (item.retailerId || !validMarketEstimate(item.marketEstimate))) ||
+        (item.separateFromLegacyTitle !== undefined && (item.retailerId || typeof item.separateFromLegacyTitle !== "string" || !text(item.separateFromLegacyTitle))) ||
+        (item.catalogueCategory !== undefined && (typeof item.catalogueCategory !== "string" || !text(item.catalogueCategory) || text(item.catalogueCategory).length >= 100)) ||
         (item.title !== undefined && (typeof item.title !== "string" || !text(item.title) || text(item.title).length > 100))) {
       throw new Error(`Invalid mapping for ${productId}.`);
     }
@@ -86,34 +116,46 @@ export function prepareCataloguePlan(rows, mappings, remote = null) {
     const id = match?.retailerId || `oft-${configured[0]?.id || row.id}`;
     const seen = remoteById.get(id);
     const stock = stockState(row);
-    const title = text(match?.title) || `${text(row.name)} — 1 ${text(row.unit)}${key(row.grade) && key(row.grade) !== "standard" ? ` (${text(row.grade)})` : ""}`;
     const priceOptions = [...new Set(group.map((p) => p.basePrice))];
-    const result = {productId: row.id, sourceIds: group.map((r) => r.id), title, category: text(row.category), sourceStatus: row.status, sourceAvailability: row.availability, stock, priceNgn: priceOptions.length === 1 && price(row.basePrice) ? row.basePrice : null, retailerId: id, existing: Boolean(seen), issues: [], ...(priceOptions.length > 1 ? {priceOptions} : {})};
+    const confirmedPrice = priceOptions.length === 1 && price(row.basePrice) ? row.basePrice : null;
+    const estimate = match?.marketEstimate && !confirmedPrice && key(match.marketEstimate.unit) === key(row.unit) &&
+      ((priceOptions.length === 1 && row.basePrice === 0) || (priceOptions.length > 1 && match.marketEstimate.allowConflictingAdmin)) ? match.marketEstimate : null;
+    const regularTitle = text(match?.title) || `${text(row.name)} — 1 ${text(row.unit)}${key(row.grade) && key(row.grade) !== "standard" ? ` (${text(row.grade)})` : ""}`;
+    const referenceTitle = match?.marketEstimate?.referencePack ? `${text(row.name)} — ${text(match.marketEstimate.referencePack)} price reference` : null;
+    const title = estimate?.referencePack ? referenceTitle : regularTitle;
+    const category = text(match?.catalogueCategory || row.category);
+    const effectivePrice = confirmedPrice ?? estimate?.amountNgn ?? null;
+    const result = {productId: row.id, sourceIds: group.map((r) => r.id), title, category, sourceStatus: row.status, sourceAvailability: row.availability, stock, priceNgn: effectivePrice, priceSource: confirmedPrice ? "admin" : estimate ? "market-estimate" : null, retailerId: id, existing: Boolean(seen), issues: [], ...(priceOptions.length > 1 ? {priceOptions} : {})};
     const issues = result.issues;
     review.push(result);
     if (configured.length > 1 || claimed.has(id)) issues.push("multiple mappings for the same variant or Meta card");
     claimed.add(id);
     if (!sellerId(id) || !text(row.name) || !text(row.unit) || title.length > 100) issues.push("missing or invalid title, selling unit, or Content ID");
-    if (priceOptions.length > 1) issues.push("conflicting admin prices");
-    else if (!price(row.basePrice)) issues.push("missing confirmed price");
+    if (priceOptions.length > 1 && !estimate) issues.push("conflicting admin prices");
+    else if (!effectivePrice) issues.push("missing confirmed price");
     if (new Set(group.map(stockState)).size > 1) issues.push("conflicting stock status");
-    if (new Set(group.map((r) => key(r.category))).size > 1) issues.push("conflicting admin categories");
-    if (!match?.retailerId && !seen && remote && remote.some((other) => possibleOldCard(row.name, other.name))) issues.push("possible existing Meta card; match it before creating a duplicate");
+    if (!match?.catalogueCategory && new Set(group.map((r) => key(r.category))).size > 1) issues.push("conflicting admin categories");
+    if (!match?.retailerId && !seen && remote && remote.some((other) => key(other.name) !== key(match?.separateFromLegacyTitle) && possibleOldCard(row.name, other.name))) issues.push("possible existing Meta card; match it before creating a duplicate");
     if (match?.retailerId && remote && !seen) issues.push("mapped Meta card does not exist");
     if (!seen && !imageUrl(match?.imageUrl)) issues.push(match?.retailerId && !remote ? "check existing Meta photo after connecting" : "missing approved product photo");
     if (seen && !imageUrl(seen.image_url) && !imageUrl(match?.imageUrl)) issues.push("missing approved product photo");
+    if (seen && !imageUrl(seen.image_url) && match?.representativePhoto) issues.push("review existing description before adding a representative photo");
     if (seen && hasSalePrice(seen.sale_price)) issues.push("existing Meta sale price must be reviewed before syncing");
     if (issues.length || !remote) continue;
 
     if (!seen) {
-      requests.push({method: "CREATE", data: {id, title, description: `${text(row.name)}. Sold as one ${text(row.unit)} per quantity selected.`, brand: "OneFarmTech", condition: "new", availability: stock, price: `${row.basePrice} NGN`, link: STOREFRONT, product_type: text(row.category), image: [{url: imageUrl(match.imageUrl)}]}});
+      requests.push({method: "CREATE", data: {id, title, description: productDescription(row, match.representativePhoto, estimate), brand: "OneFarmTech", condition: "new", availability: stock, price: `${effectivePrice} NGN`, link: STOREFRONT, product_type: category, image: [{url: imageUrl(match.imageUrl)}]}});
       continue;
     }
 
     const data = {id};
     const remoteStock = key(seen.availability).replace(/_/g, " ");
     if (remoteStock !== stock) data.availability = stock;
-    if (metaNaira(seen.price, seen.currency) !== row.basePrice) data.price = `${row.basePrice} NGN`;
+    if (confirmedPrice && metaNaira(seen.price, seen.currency) !== confirmedPrice) data.price = `${confirmedPrice} NGN`;
+    if (confirmedPrice && match?.marketEstimate && seen.description === productDescription(row, match.representativePhoto, match.marketEstimate)) {
+      data.description = productDescription(row, match.representativePhoto);
+      if (referenceTitle && text(seen.name) === referenceTitle) data.title = regularTitle;
+    }
     if (match?.title && text(seen.name) !== title) data.title = title;
     if (!imageUrl(seen.image_url) && imageUrl(match?.imageUrl)) data.image = [{url: imageUrl(match.imageUrl)}];
     if (Object.keys(data).length > 1) requests.push({method: "UPDATE", data});
@@ -122,6 +164,7 @@ export function prepareCataloguePlan(rows, mappings, remote = null) {
 
   const totals = {adminRows: rows.length, variants: review.length, available: review.filter((r) => r.stock === "in stock").length,
     unavailable: review.filter((r) => r.stock === "out of stock").length, needsPrice: review.filter((r) => r.issues.some((x) => /admin prices|confirmed price/.test(x))).length,
+    estimated: review.filter((r) => r.priceSource === "market-estimate").length,
     needsPhoto: review.filter((r) => r.issues.includes("missing approved product photo")).length,
     needsReview: review.filter((r) => r.issues.length).length, creates: requests.filter((r) => r.method === "CREATE").length,
     updates: requests.filter((r) => r.method === "UPDATE").length};

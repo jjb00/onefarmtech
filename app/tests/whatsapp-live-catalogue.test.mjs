@@ -62,9 +62,11 @@ test("sending a quote list twice writes one staff request and does not touch che
   assert.equal(requests[0].source, "WhatsApp product quote");
 });
 
-test("Browse and old catalogue buttons go straight to the same flat live message", () => {
+test("Browse & Order uses the multi-product cart instead of the native catalogue", () => {
   const flow = readFileSync(new URL("../src/lib/whatsapp/interactiveOrdering.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(flow, /Choose a category|View categories|More results/);
-  assert.match(flow, /interactiveReplyId === browseButton.id[\s\S]*?await sendLiveCatalogue\(from\)/);
+  assert.match(flow, /interactiveReplyId === "menu_browse"[\s\S]*?await sendBrowseAndShop\(from\)/);
+  assert.doesNotMatch(flow, /sendShopMenu\(|numberedCatalogue\(/);
+  assert.doesNotMatch(flow, /sendWhatsAppOrderFlow\(|sendWhatsAppStorefront\(/);
+  assert.match(flow, /readStorefrontCart\(oneFarmStorefront/);
   assert.match(flow, /requiresQuote[\s\S]*?queueWhatsAppProductQuote\(prisma/);
 });

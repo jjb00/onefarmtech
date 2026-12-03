@@ -36,7 +36,7 @@ export function makeMetaClient({token, fetcher = globalThis.fetch}) {
       const cursorSet = new Set();
       let after;
       for (let page = 0; page < 60; page++) {
-        const response = await request("/products", {query: {fields: "id,retailer_id,name,price,sale_price,currency,availability,image_url", limit: "100", ...(after ? {after} : {})}});
+        const response = await request("/products", {query: {fields: "id,retailer_id,name,description,price,sale_price,currency,availability,image_url", limit: "100", ...(after ? {after} : {})}});
         if (!Array.isArray(response.data) || response.data.some((item) => typeof item.retailer_id !== "string" || !item.retailer_id)) throw new Error("Meta returned an incomplete product list. No upload was made.");
         products.push(...response.data);
         if (!response.paging?.next) return products;

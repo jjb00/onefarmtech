@@ -13,10 +13,12 @@ export type WhatsAppCartItem = {
   unitPrice: number;
   quantity: number;
   stockType: string;
+  quoteOnly?: boolean;
 };
 
 export type WhatsAppOrderStep =
   | "browsing"
+  | "awaiting_catalogue_selection"
   | "awaiting_quantity"
   | "cart_review"
   | "awaiting_delivery_choice"

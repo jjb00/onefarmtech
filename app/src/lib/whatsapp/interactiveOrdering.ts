@@ -1,14 +1,20 @@
 import * as Sentry from "@sentry/nextjs";
+import {randomUUID} from "node:crypto";
 import {prisma} from "@/lib/prisma";
-import {sendWhatsAppButtonsMessage, sendWhatsAppListMessage, sendWhatsAppNativeCatalogue, sendWhatsAppTextMessage} from "@/lib/whatsapp/provider";
-import {flatWhatsAppCatalogueMessage, formatWhatsAppNaira, liveWhatsAppCatalogue} from "@/lib/whatsapp/productCatalogue";
+import {sendWhatsAppButtonsMessage, sendWhatsAppListMessage, sendWhatsAppTextMessage} from "@/lib/whatsapp/provider";
+import {formatWhatsAppNaira, liveWhatsAppCatalogue} from "@/lib/whatsapp/productCatalogue";
 import {catalogueListPage} from "@/lib/whatsapp/catalogueNavigation";
-import {basketButton, mainMenuButton, browseButton, supportButton, sendMainMenu, sendWithMenuButtons} from "@/lib/whatsapp/menuControls";
-import {looksLikeBasketList, matchesBasketName, MAX_BASKET_LINES, MAX_BASKET_QUANTITY, parseBasketList, parseBasketQuantity} from "@/lib/whatsapp/basketInput";
+import {readNumberedSelection} from "@/lib/whatsapp/catalogueJourney";
+import {basketButton, mainMenuButton, orderInChatButton, supportButton, sendMainMenu, sendWithMenuButtons} from "@/lib/whatsapp/menuControls";
+import {looksLikeBasketList, matchesBasketName, MAX_BASKET_LINES, MAX_BASKET_QUANTITY, parseBasketList} from "@/lib/whatsapp/basketInput";
 import {deliveryAddressFromMessage, queueWhatsAppDeliveryQuote} from "@/lib/whatsapp/deliveryQuote";
-import {queueWhatsAppProductQuote} from "@/lib/whatsapp/productQuote";
+import {isWhatsAppChatOrder, queueWhatsAppProductQuote, receiveWhatsAppCatalogueOrder, receiveWhatsAppChatOrder} from "@/lib/whatsapp/productQuote";
 import {buyerChatIntent, productsMentioned} from "@/lib/whatsapp/chatIntent";
-import {nativeCataloguePilotFor, nativeCatalogueSections, readNativeCatalogueCart} from "@/lib/whatsapp/nativeCatalogue";
+import {readStorefrontCart} from "@/lib/whatsapp/nativeCatalogue";
+import {readOrderFlowReply, sameOrderFlowUnit} from "@/lib/whatsapp/orderFlow";
+import {oneFarmStorefront} from "@/lib/whatsapp/oneFarmStorefront";
+import {handleBrowseOrderReply, sendBrowseAndShop, sendBrowseOrder} from "@/lib/whatsapp/browseOrder";
+import {recordOperationalEvent} from "@/lib/operationalEvents";
 import {
   cartTotal,
   clearOrderSession,
@@ -25,38 +31,16 @@ import {initialisePayment, PaymentInitializationError} from "@/lib/payments/paym
 
 const RESET_KEYWORDS = /^(hi|hello|hey|menu|start|restart|good morning|good afternoon|good evening)[!.]?$/i;
 const BASKET_EXAMPLE = "Example: 2 baskets tomatoes, 1 crate eggs.";
+const CHAT_ORDER_PROMPT = "Send all your items and quantities in one message.\n\nExample: Order: 2 baskets of tomatoes, 1 crate of eggs.\n\nWe’ll confirm the total before payment.";
 
 async function getLiveCatalogue() {
   return liveWhatsAppCatalogue(await prisma.product.findMany({where: {status: "Active"}}));
 }
 
-async function sendLiveCatalogue(to: string, {textOnly = false} = {}) {
-  const available = await getLiveCatalogue();
-  if (!available.length) return sendWithMenuButtons(to, "The produce list is empty right now. The team can check availability for you.", [supportButton, mainMenuButton]);
-
-  const pilot = textOnly ? null : nativeCataloguePilotFor(process.env.WHATSAPP_NATIVE_CATALOGUE_PILOT, to);
-  if (pilot) {
-    const sections = nativeCatalogueSections(pilot, available);
-    if (sections.length) {
-      try {
-        await sendWhatsAppNativeCatalogue({to, catalogueId: pilot.catalogueId, sections});
-        return;
-      } catch (error) {
-        Sentry.captureException(error, {tags: {component: "whatsapp-native-catalogue-fallback"}});
-      }
-    }
-  }
-
-  const body = `${flatWhatsAppCatalogueMessage(available)} ${BASKET_EXAMPLE}`;
-  if (body.length <= 1024) return sendWithMenuButtons(to, body, [basketButton, mainMenuButton]);
-  // One message, even if the catalogue outgrows the button message format.
-  await sendWhatsAppTextMessage({to, body: body.length <= 4096 ? body : `See the current produce list: https://onefarmtech.com/products\n\nSend your items and quantities together. ${BASKET_EXAMPLE}`});
-}
-
 async function answerProductQuestion(to: string, body: string, topic: "price" | "availability") {
   const products = productsMentioned(body, await getLiveCatalogue());
   if (!products.length) {
-    await sendWithMenuButtons(to, "I couldn’t match a product in your message to our current list. Send its name, or ask the team to check.", [browseButton, supportButton]);
+    await sendWithMenuButtons(to, "I couldn’t match a product in your message to our current list. Send its name, or ask the team to check.", [orderInChatButton, supportButton]);
     return;
   }
   const rows = products.slice(0, 8).map((product) => {
@@ -68,33 +52,33 @@ async function answerProductQuestion(to: string, body: string, topic: "price" | 
       : `${title}: ${formatWhatsAppNaira(product.basePrice)} per ${product.unit}${supply}.`;
   });
   const next = topic === "availability" ? "We’ll confirm what can be supplied when you order." : "Want to order? Send the products and quantities in one message.";
-  await sendWithMenuButtons(to, `${rows.join("\n")}\n\n${next}`, [browseButton, supportButton]);
+  await sendWithMenuButtons(to, `${rows.join("\n")}\n\n${next}`, [orderInChatButton, supportButton]);
 }
 
 function cartSummary(cart: WhatsAppCartItem[]) {
   const lines = cart.map(
-    (item) => `${item.quantity} ${item.unit} ${cartItemName(item)} — ${formatWhatsAppNaira(item.unitPrice * item.quantity)}`,
+    (item) => `${item.quantity} ${item.unit} ${cartItemName(item)} — ${item.quoteOnly ? "To confirm" : formatWhatsAppNaira(item.unitPrice * item.quantity)}`,
   );
-  lines.push("", `Items subtotal: ${formatWhatsAppNaira(cartTotal(cart))}`);
+  lines.push("", cartNeedsQuote(cart) ? "The team will confirm the basket total before payment." : `Items subtotal: ${formatWhatsAppNaira(cartTotal(cart))}`);
   return lines.join("\n");
 }
 
 async function sendCartReview(to: string, cart: WhatsAppCartItem[], note?: string) {
   if (!cart.length) {
-    await sendMainMenu(to, `Your basket is empty. Choose Browse & Order or send the items you need. ${BASKET_EXAMPLE}`);
+    await sendMainMenu(to, "Your basket is empty. Choose Browse & Order to start an order.");
     return;
   }
 
   const summary = `Your basket:\n\n${cartSummary(cart)}${note ? `\n\n${note}` : ""}`;
   if (summary.length > 1024) {
-    await sendWhatsAppTextMessage({to, body: summary});
+    for (const part of summary.match(/[\s\S]{1,3500}(?:\n|$)|[\s\S]{1,3500}/g) || []) await sendWhatsAppTextMessage({to, body: part});
   }
 
   await sendWhatsAppButtonsMessage({
     to,
     body: summary.length > 1024 ? "Review your basket above, then choose what to do next." : summary,
     buttons: [
-      {id: "cart_checkout", title: "Checkout"},
+      cartNeedsQuote(cart) ? {id: "cart_quote", title: "Request a quote"} : {id: "cart_checkout", title: "Checkout"},
       {id: "cart_add_more", title: "Add items"},
       {id: "cart_edit", title: "Edit basket"},
     ],
@@ -109,11 +93,20 @@ function makeCartItem(product: {id: string; name: string; unit: string; grade: s
   return {productId: product.id, name: product.name, grade: product.grade, unit: product.unit, unitPrice: product.basePrice, quantity, stockType: product.stockType};
 }
 
+function reviewItem(product: Awaited<ReturnType<typeof getLiveCatalogue>>[number], quantity: number): WhatsAppCartItem {
+  const item = makeCartItem(product,quantity);
+  return product.requiresQuote || /^(limited|seasonal)$/i.test(product.availability) ? {...item, unitPrice:0, quoteOnly:true} : item;
+}
+
 function cartIsWithinLimits(cart: WhatsAppCartItem[]) {
   return cart.length <= MAX_BASKET_LINES && cart.every((item) => item.quantity <= MAX_BASKET_QUANTITY) && cartTotal(cart) <= 2_000_000_000;
 }
 
-async function applyBasketItems(input: {from: string; customerId: string | null; cart: WhatsAppCartItem[]; items: WhatsAppCartItem[]; replace?: boolean; note?: string}) {
+function cartNeedsQuote(cart: WhatsAppCartItem[]) {
+  return cart.some(item => item.quoteOnly) || !cartIsWithinLimits(cart);
+}
+
+async function applyBasketItems(input: {from: string; customerId: string | null; cart: WhatsAppCartItem[]; items: WhatsAppCartItem[]; replace?: boolean}) {
   const next = new Map(input.cart.map((item) => [item.productId, item]));
   for (const item of input.items) {
     next.set(item.productId, {...item, quantity: item.quantity + (input.replace ? 0 : next.get(item.productId)?.quantity || 0)});
@@ -124,7 +117,7 @@ async function applyBasketItems(input: {from: string; customerId: string | null;
     return;
   }
   await upsertOrderSession({phone: input.from, step: "cart_review", cart, customerId: input.customerId});
-  await sendCartReview(input.from, cart, input.note);
+  await sendCartReview(input.from, cart);
 }
 
 async function confirmCurrentBasket(from: string, customerId: string | null, cart: WhatsAppCartItem[]) {
@@ -132,16 +125,24 @@ async function confirmCurrentBasket(from: string, customerId: string | null, car
     await sendCartReview(from, []);
     return false;
   }
+  if (cartNeedsQuote(cart)) {
+    await sendCartReview(from, cart);
+    return false;
+  }
   const catalogue = await getLiveCatalogue();
-  const quoted = cart.filter((item) => catalogue.some((product) => product.requiresQuote && product.productIds.includes(item.productId)));
+  const needsConfirmation = (p: (typeof catalogue)[number]) => p.requiresQuote || /^(limited|seasonal)$/i.test(p.availability);
+  const quoted = cart.filter((item) => catalogue.some((product) => needsConfirmation(product) && product.productIds.includes(item.productId)));
   if (quoted.length) {
-    await sendWithMenuButtons(from, `These items now need a quote: ${quoted.map(cartItemName).join(", ")}. Send the items and quantities together for one quote, or edit the basket to continue. No payment was taken.`, [{id: "cart_edit", title: "Edit basket"}, browseButton, mainMenuButton]);
+    const ids = new Set(quoted.map(item => item.productId));
+    const updated = cart.map(item => ids.has(item.productId) ? {...item, quoteOnly:true, unitPrice:0} : item);
+    await upsertOrderSession({phone:from, customerId, step:"cart_review", cart:updated});
+    await sendCartReview(from, updated, "Stock or price has changed. You can request one quote for this basket. Nothing was charged.");
     return false;
   }
   const available = new Map(catalogue.filter((product) => !product.requiresQuote).flatMap((product) => product.productIds.map((id) => [id, product] as const)));
   const missing = cart.filter((item) => !available.has(item.productId));
   if (missing.length) {
-    await sendWithMenuButtons(from, `These items are no longer available to order: ${missing.map((item) => item.name).join(", ")}. Remove them before checkout.`, [{id: "cart_edit", title: "Edit basket"}, browseButton, mainMenuButton]);
+    await sendWithMenuButtons(from, `These items are no longer available to order: ${missing.map((item) => item.name).join(", ")}. Remove them before checkout.`, [{id: "cart_edit", title: "Edit basket"}, orderInChatButton, mainMenuButton]);
     return false;
   }
   const current = cart.map((item) => makeCartItem(available.get(item.productId)!, item.quantity));
@@ -150,7 +151,7 @@ async function confirmCurrentBasket(from: string, customerId: string | null, car
     return false;
   }
   if (cart.some((item, index) => item.unit !== current[index].unit)) {
-    await sendWithMenuButtons(from, "A product’s selling unit has changed. Remove it and add it again from the catalogue before checkout.", [{id: "cart_edit", title: "Edit basket"}, browseButton, mainMenuButton]);
+    await sendWithMenuButtons(from, "A product’s selling unit has changed. Remove it and ask the team to confirm the new selling unit.", [{id: "cart_edit", title: "Edit basket"}, orderInChatButton, mainMenuButton]);
     return false;
   }
   if (cart.some((item, index) => item.unitPrice !== current[index].unitPrice || item.name !== current[index].name ||
@@ -212,16 +213,13 @@ async function sendPickupLocationList(to: string, requestedPage = 0) {
   });
 }
 
-async function nextOrderCode() {
-  const count = await prisma.order.count();
-  return `OFT-${String(count + 1).padStart(5, "0")}`;
-}
-
 async function checkoutPickup(input: {
   to: string;
   from: string;
   customerId: string | null;
   cart: WhatsAppCartItem[];
+  session: Pick<NonNullable<Awaited<ReturnType<typeof getOrderSession>>>, "id" | "step" | "updatedAt">;
+  profileName?: string | null;
   delivery: {method: string; fee?: number};
 }) {
   const {cart, delivery} = input;
@@ -238,11 +236,20 @@ async function checkoutPickup(input: {
   const {label} = fulfilmentEstimateForStockTypes(cart.map((item) => item.stockType));
   const customer = input.customerId ? await prisma.customer.findUnique({where: {id: input.customerId}}) : null;
 
-  const order = await prisma.order.create({
-    data: {
-      code: await nextOrderCode(),
+  const code = `OFT-${randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase()}`;
+  const reference = `PAY-${code}`;
+  const order = await prisma.$transaction(async (tx) => {
+    // Consume exactly the confirmed basket and save the admin order, its
+    // lines and pending payment together. Double taps cannot create two.
+    const claimed = await tx.whatsAppOrderSession.deleteMany({where: {
+      id: input.session.id, phone: input.from, step: input.session.step, updatedAt: input.session.updatedAt,
+      expiresAt: {gt: new Date()},
+    }});
+    if (!claimed.count) return null;
+    return tx.order.create({data: {
+      code,
       customerId: input.customerId,
-      buyerName: customer?.name || "WhatsApp buyer",
+      buyerName: customer?.name || input.profileName?.trim().slice(0, 100) || "WhatsApp buyer",
       phone: input.from,
       buyerType: customer?.buyerType || "WhatsApp buyer",
       orderType: "WhatsApp self-service",
@@ -255,6 +262,7 @@ async function checkoutPickup(input: {
       subtotal,
       totalAmount,
       estimatedTotal: totalAmount,
+      paymentReference: reference,
       adminNote: `Created automatically from the WhatsApp ordering flow. Estimated fulfilment: ${label}.`,
       items: {
         create: cart.map((item) => ({
@@ -267,24 +275,14 @@ async function checkoutPickup(input: {
           lineTotal: item.unitPrice * item.quantity,
         })),
       },
-    },
+      paymentRequests: {create: {customerId: input.customerId, provider: "Manual", reference, amount: totalAmount, currency: "NGN", status: "Pending"}},
+    }, select: {id: true, code: true, paymentRequests: {where: {reference}, select: {id: true}}}});
   });
 
-  const reference = `PAY-${order.code}-${Date.now().toString(36).toUpperCase()}`;
-
-  const pendingRequest = await prisma.paymentRequest.create({
-    data: {
-      orderId: order.id,
-      customerId: input.customerId,
-      provider: "Manual",
-      reference,
-      amount: totalAmount,
-      currency: "NGN",
-      status: "Pending",
-    },
-  });
-
-  await prisma.order.update({where: {id: order.id}, data: {paymentReference: reference}});
+  if (!order) {
+    await sendWithMenuButtons(input.to, "This basket was already submitted or has changed. Check your recent orders or reopen your basket.", [{id: "menu_track", title: "Track my order"}, basketButton]);
+    return;
+  }
 
   await createAuditLog({
     action: "Created order from WhatsApp self-service ordering",
@@ -294,14 +292,14 @@ async function checkoutPickup(input: {
     actorName: "WhatsApp bot",
     actorRole: "System",
     newValue: {code: order.code, subtotal, deliveryFee, totalAmount, deliveryMethod: delivery.method, itemCount: cart.length, fulfilmentEstimate: label},
-  });
+  }).catch((error: unknown) => Sentry.captureException(error, {tags: {component: "whatsapp-checkout-audit"}, extra: {orderCode: order.code}}));
 
   let paymentUrl: string | null = null;
 
   try {
     const result = await initialisePayment({
       db: prisma,
-      paymentRequestId: pendingRequest.id,
+      paymentRequestId: order.paymentRequests[0].id,
       provider: "Paystack",
       createCheckout: createPaymentCheckout,
     });
@@ -335,9 +333,8 @@ async function checkoutPickup(input: {
           `Estimated fulfilment: ${label}.`,
           "",
           "The team will confirm final pricing and send a payment link shortly.",
-        ].join("\n"));
-
-  await clearOrderSession(input.from);
+        ].join("\n"))
+    .catch((error: unknown) => Sentry.captureException(error, {tags: {component: "whatsapp-checkout-confirmation"}, extra: {orderCode: order.code}}));
 }
 
 /**
@@ -351,26 +348,97 @@ async function checkoutPickup(input: {
 export async function handleInteractiveOrderingMessage(input: {
   from: string;
   body: string;
-  message: {type?: string; order?: unknown; interactive?: {button_reply?: {id?: string}; list_reply?: {id?: string}}};
+  message: {type?: string; order?: unknown; interactive?: {button_reply?: {id?: string}; list_reply?: {id?: string}; nfm_reply?: {response_json?: string}}};
   customerId: string | null;
   profileName?: string | null;
   messageId?: string | null;
+  replayed?: boolean;
   session?: Awaited<ReturnType<typeof getOrderSession>>;
 }): Promise<{handled: boolean}> {
   const {from, message, customerId} = input;
 
-  if (message.type === "order") {
-    const pilot = nativeCataloguePilotFor(process.env.WHATSAPP_NATIVE_CATALOGUE_PILOT, from);
-    const lines = pilot ? readNativeCatalogueCart(pilot, message.order, await getLiveCatalogue()) : null;
-    if (!lines) {
-      await sendWithMenuButtons(from, pilot
-        ? "I couldn’t add this catalogue cart because some items, units or prices may have changed. Your basket is unchanged. Open Browse & Order to try again."
-        : "The catalogue cart isn’t active for this chat. Choose Browse & Order for the current list. Your basket is unchanged.", [browseButton, basketButton, supportButton]);
+  if (isWhatsAppChatOrder(message.type, input.body)) {
+    const items = input.body.trim().replace(/^order\s*:\s*/i, "").trim();
+    if (!/[\p{L}]/u.test(items) || items.length > 1800) {
+      if (!input.replayed) await sendWithMenuButtons(from, CHAT_ORDER_PROMPT, [supportButton]);
+      return {handled: true};
+    }
+    if (!input.messageId) throw new Error("WhatsApp chat order is missing its message ID.");
+    const customer = customerId ? await prisma.customer.findUnique({where: {id: customerId}, select: {name: true, buyerType: true}}) : null;
+    const request = await receiveWhatsAppChatOrder(prisma, {
+      messageId: input.messageId, phone: from, buyerName: customer?.name || input.profileName || "WhatsApp buyer",
+      buyerType: customer?.buyerType || "WhatsApp buyer", items,
+    });
+    if (request.created) await sendWhatsAppTextMessage({
+      to: from,
+      body: `We received your order request (ref: ${request.id.slice(-8).toUpperCase()}). Our team will confirm availability, delivery or pickup, and the total before payment. Nothing has been charged.`,
+    }).catch(error => Sentry.captureException(error, {tags: {component: "whatsapp-chat-order-receipt"}, extra: {requestId: request.id}}));
+    return {handled: true};
+  }
+
+  if (message.type === "interactive" && message.interactive?.nfm_reply) {
+    const selected = readOrderFlowReply(message.interactive.nfm_reply.response_json, process.env.WHATSAPP_APP_SECRET, from);
+    if (!selected) {
+      await sendWithMenuButtons(from, "That form is no longer in use. Your basket is unchanged. Choose Browse & Order to start a new order.", [orderInChatButton, basketButton]);
       return {handled: true};
     }
     const session = input.session === undefined ? await getOrderSession(from) : input.session;
-    await applyBasketItems({from, customerId, cart: session?.cart || [], items: lines.map(({product, quantity}) => makeCartItem(product, quantity)), replace: true,
-      note: "Your catalogue quantities have been applied. Other items already in your basket are unchanged. Nothing has been charged."});
+    const live = await getLiveCatalogue();
+    const byId = new Map(live.flatMap(p => p.productIds.map(id => [id, p] as const)));
+    const merged = new Map((session?.cart || []).map(item => [item.productId, item]));
+    for (const pick of selected) {
+      const product = byId.get(pick.productId);
+      const productId = product?.id || pick.productId;
+      const sameUnit = product && sameOrderFlowUnit(product.unit, pick.unitTag);
+      const quantity = sameUnit ? Math.max(merged.get(productId)?.quantity || 1, 1) : 1;
+      const ready = product && sameUnit && !product.requiresQuote && product.basePrice > 0 && /^(available|in stock)$/i.test(product.availability);
+      const item: WhatsAppCartItem = ready ? makeCartItem(product, quantity) : {
+        productId, name: product?.name || `Catalogue item ${pick.productId}`, unit: sameUnit ? product.unit : "×",
+        quantity, unitPrice: 0, quoteOnly: true, stockType: product?.stockType || "Fresh sourced",
+      };
+      merged.set(productId, item);
+    }
+    if (merged.size > MAX_BASKET_LINES) {
+      await sendWithMenuButtons(from, `Your basket can hold up to ${MAX_BASKET_LINES} lines. Nothing was changed. Send a smaller selection or ask the team for a larger order.`, [basketButton, supportButton]);
+      return {handled: true};
+    }
+    const cart = [...merged.values()];
+    await upsertOrderSession({phone: from, step: "cart_review", cart, customerId});
+    await recordOperationalEvent({category: "WhatsApp order form", severity: "Info", summary: "Order form saved to buyer basket",
+      metadata: {rowCount: selected.length, needsQuote: cartNeedsQuote(cart)}});
+    await sendCartReview(from, cart, cartNeedsQuote(cart)
+      ? "Your selections are saved. Tap Request a quote to send one basket to the team. Nothing has been charged."
+      : "Your selections are saved together. If you need to change quantities, choose Edit basket. Nothing has been charged.");
+    return {handled: true};
+  }
+
+  if (message.type === "order") {
+    const selection = readStorefrontCart(oneFarmStorefront, message.order, await getLiveCatalogue());
+    if (!selection) {
+      const raw = message.order as {product_items?: unknown} | null;
+      await recordOperationalEvent({category: "WhatsApp native cart", severity: "Warning", summary: "Received cart could not be read", metadata: {rowCount: Array.isArray(raw?.product_items) ? raw.product_items.length : null, hasOrder: !!raw}});
+      if (!input.replayed) await sendWithMenuButtons(from, "I couldn’t read that WhatsApp cart. No order was recorded or payment taken. Tap Talk to support for help.", [supportButton]);
+      return {handled: true};
+    }
+    if (!input.messageId) throw new Error("Native WhatsApp order is missing its message ID.");
+    const customer = customerId ? await prisma.customer.findUnique({where: {id: customerId}, select: {name: true, buyerType: true}}) : null;
+    const request = await receiveWhatsAppCatalogueOrder(prisma, {
+      messageId: input.messageId, phone: from, buyerName: customer?.name || input.profileName || "WhatsApp buyer",
+      buyerType: customer?.buyerType || "WhatsApp buyer",
+      lines: selection.lines.map(line => ({
+        retailerId: line.key, name: line.label, unit: line.unit, quantity: line.quantity,
+        productId: selection.trustedCatalogue && line.unit ? line.product?.id || null : null,
+        confirmedUnitPrice: line.ready && line.product ? line.product.basePrice : null,
+      })),
+    });
+    if (!request?.created) return {handled: true};
+    const count = selection.lines.reduce((sum, line) => sum + line.quantity, 0);
+    const reference = request.id.slice(-8).toUpperCase();
+    await sendWhatsAppTextMessage({to: from, body: `We received your order for ${count} ${count === 1 ? "item" : "items"} (ref: ${reference}). We’ll confirm availability, delivery or pickup, and the final total before payment. Nothing has been charged.`})
+      .catch(error => Sentry.captureException(error, {tags: {component: "whatsapp-catalogue-order-receipt"}, extra: {requestId: request.id}}));
+    await recordOperationalEvent({category: "WhatsApp native cart", severity: "Info", summary: "Native cart received in admin",
+      relatedType: "OrderRequest", relatedId: request.id,
+      metadata: {rowCount: selection.lines.length, readyCount: selection.lines.filter(line => line.ready).length, catalogueMatched: selection.trustedCatalogue}});
     return {handled: true};
   }
 
@@ -380,29 +448,45 @@ export async function handleInteractiveOrderingMessage(input: {
       : null;
 
   if (interactiveReplyId) {
+    if (await handleBrowseOrderReply({...input, id: interactiveReplyId})) return {handled: true};
+    if (interactiveReplyId === "order_in_chat") {
+      await sendBrowseOrder(from);
+      return {handled: true};
+    }
+
     if (interactiveReplyId === mainMenuButton.id) {
       const session = await getOrderSession(from);
-      if (session) await upsertOrderSession({phone: from, step: "browsing", cart: session.cart, customerId});
-      await sendMainMenu(from);
+      await sendMainMenu(from, undefined, Boolean(session?.cart.length));
       return {handled: true};
     }
 
     if (interactiveReplyId === basketButton.id) {
       const session = await getOrderSession(from);
+      if (!session?.cart.length) {
+        await sendMainMenu(from, "There’s no active basket. To check a submitted order, tap Track my order or Talk to support.");
+        return {handled: true};
+      }
       if (session) await upsertOrderSession({phone: from, step: "cart_review", cart: session.cart, customerId});
       await sendCartReview(from, session?.cart || []);
       return {handled: true};
     }
 
-    if (interactiveReplyId === browseButton.id || interactiveReplyId === "cart_add_more" || /^catalog_(?:page|categories|category)_/.test(interactiveReplyId)) {
-      const session = await getOrderSession(from);
-      await upsertOrderSession({phone: from, step: "browsing", cart: session?.cart || [], customerId});
-      await sendLiveCatalogue(from);
+    if (interactiveReplyId === "menu_browse" || /^(?:catalog_|product_)/.test(interactiveReplyId)) {
+      await sendBrowseAndShop(from);
+      return {handled: true};
+    }
+
+    if (interactiveReplyId === "cart_add_more") {
+      await sendBrowseAndShop(from);
       return {handled: true};
     }
 
     if (interactiveReplyId === "cart_edit") {
       const session = await getOrderSession(from);
+      if (!session?.cart.length) {
+        await sendWithMenuButtons(from, "To change an order you already sent, talk to the team so they can update the right order.", [supportButton]);
+        return {handled: true};
+      }
       await upsertOrderSession({phone: from, step: "cart_review", cart: session?.cart || [], customerId});
       await sendWithMenuButtons(from, "Send “set 2 bags of onions” to change a quantity or “remove onions” to remove an item.", [basketButton, {id: "cart_cancel_confirm", title: "Clear basket"}, mainMenuButton]);
       return {handled: true};
@@ -416,22 +500,19 @@ export async function handleInteractiveOrderingMessage(input: {
       return {handled: true};
     }
 
-    if (interactiveReplyId.startsWith("product_")) {
-      const productId = interactiveReplyId.slice("product_".length);
-      const product = (await getLiveCatalogue()).find((item) => item.productIds.includes(productId));
-
-      if (!product) {
-        await sendWithMenuButtons(from, "That item is no longer available. Choose another item or return to the main menu.", [browseButton, basketButton, mainMenuButton]);
-        return {handled: true};
-      }
-      if (product.requiresQuote) {
-        await sendWithMenuButtons(from, `${product.name} needs a quote. Send the name and quantity to request one. ${BASKET_EXAMPLE}`, [browseButton, basketButton, mainMenuButton]);
-        return {handled: true};
-      }
-
+    if (interactiveReplyId === "cart_quote") {
       const session = await getOrderSession(from);
-      await upsertOrderSession({phone: from, step: "awaiting_quantity", cart: session?.cart || [], pendingProductId: product.id, customerId});
-      await sendWithMenuButtons(from, `How many ${product.unit} of ${product.name} would you like? Send a whole number.`, [browseButton, basketButton, mainMenuButton]);
+      if (!session?.cart.length || !cartNeedsQuote(session.cart)) {
+        await sendCartReview(from, session?.cart || []);
+        return {handled: true};
+      }
+      const customer = customerId ? await prisma.customer.findUnique({where: {id: customerId}, select: {name: true, buyerType: true}}) : null;
+      const items = session.cart.map(item => `${item.quantity} ${item.unit} ${cartItemName(item)}${item.quoteOnly ? " (price, stock or unit to confirm)" : ""}`);
+      const request = await queueWhatsAppProductQuote(prisma, {messageId: input.messageId, buyerName: customer?.name || input.profileName || "WhatsApp buyer",
+        buyerType: customer?.buyerType || "WhatsApp buyer", phone: from, items: items.join("\n"), basketSnapshot: {id: session.id, updatedAt: session.updatedAt}});
+      await sendWithMenuButtons(from, request
+        ? "Your whole basket was sent to the team as one quote request. Nothing has been charged."
+        : "This basket was already submitted or changed. Check your current basket before trying again.", [orderInChatButton, basketButton, supportButton]);
       return {handled: true};
     }
 
@@ -458,7 +539,7 @@ export async function handleInteractiveOrderingMessage(input: {
         await upsertOrderSession({phone: from, step: "awaiting_pickup_location", customerId});
         await sendPickupLocationList(from);
       } else if (await confirmCurrentBasket(from, customerId, session.cart)) {
-        await checkoutPickup({to: from, from, customerId, cart: session.cart, delivery: {method: "Self-arranged pickup"}});
+        await checkoutPickup({to: from, from, customerId, cart: session.cart, session, profileName: input.profileName, delivery: {method: "Self-arranged pickup"}});
       }
       return {handled: true};
     }
@@ -491,6 +572,8 @@ export async function handleInteractiveOrderingMessage(input: {
         from,
         customerId,
         cart: session.cart,
+        session,
+        profileName: input.profileName,
         delivery: {
           method: `Pickup — ${location.name} (${location.area})`,
           fee: location.fee,
@@ -517,20 +600,23 @@ export async function handleInteractiveOrderingMessage(input: {
   const session = input.session === undefined ? await getOrderSession(from) : input.session;
   if (RESET_KEYWORDS.test(body)) {
     if (/^restart[!.]?$/i.test(body)) await clearOrderSession(from);
-    else if (session) await upsertOrderSession({phone: from, step: "browsing", cart: session.cart, customerId});
-    await sendMainMenu(from);
+    await sendMainMenu(from, undefined, !/^restart[!.]?$/i.test(body) && Boolean(session?.cart.length));
     return {handled: true};
   }
 
   const cart = session?.cart || [];
-  if ((!message.type || message.type === "text") && /^(?:show (?:me )?(?:the )?)?(?:full list|text catalogue|text catalog)[.!?]?$/i.test(body)) {
-    await sendLiveCatalogue(from, {textOnly: true});
+  if ((!message.type || message.type === "text") && (readNumberedSelection(body) ||
+      /^(?:browse list|(?:show (?:me )?(?:the )?)?(?:full list|text catalogue|text catalog))[.!?]?$/i.test(body))) {
+    await sendBrowseOrder(from);
+    return {handled: true};
+  }
+  if ((!message.type || message.type === "text") && (/^order in chat[.!?]?$/i.test(body) || /(?:catalog(?:ue)?|photos?|products?|items?).{0,28}(?:not (?:working|loading|opening)|won['’]?t (?:load|open)|blank|empty)|(?:can['’]?t|cannot|couldn['’]?t) (?:see|load|open) (?:the |any )?(?:products?|items?|catalog(?:ue)?)/i.test(body))) {
+    await sendBrowseOrder(from);
     return {handled: true};
   }
   const chat = !message.type || message.type === "text" ? buyerChatIntent(body) : {kind: "unclear" as const};
-  if (chat.kind === "catalogue") {
-    await upsertOrderSession({phone: from, step: "browsing", cart, customerId});
-    await sendLiveCatalogue(from);
+  if (chat.kind === "catalogue" || /^(?:browse & order|view (?:products|items|catalogue)|shop now|choose products)[.!?]?$/i.test(body)) {
+    await sendBrowseAndShop(from);
     return {handled: true};
   }
   if (chat.kind === "product-enquiry") {
@@ -543,7 +629,7 @@ export async function handleInteractiveOrderingMessage(input: {
     return {handled: true};
   }
   if (chat.kind === "delivery-enquiry") {
-    await sendWithMenuButtons(from, "Delivery availability and fees depend on your address. Send your items and quantities first, then choose Delivery so the team can confirm the fee before you pay.", [cart.length ? basketButton : browseButton, supportButton]);
+    await sendWithMenuButtons(from, "Delivery availability and fees depend on your address. Send your items and quantities first, then choose Delivery so the team can confirm the fee before you pay.", [cart.length ? basketButton : orderInChatButton, supportButton]);
     return {handled: true};
   }
   if (chat.kind === "acknowledgement") return {handled: true};
@@ -604,46 +690,14 @@ export async function handleInteractiveOrderingMessage(input: {
   if (((session && setMatch) || chat.kind === "basket") && (!message.type || message.type === "text")) {
     const requested = parseBasketList(setMatch?.[1] || (chat.kind === "basket" ? chat.list : body), await getLiveCatalogue());
     if (requested.issues.length) {
-      await sendWithMenuButtons(from, `${requested.issues.slice(0, 4).join("\n")}\n\nNothing was added. ${BASKET_EXAMPLE}`, [browseButton, basketButton, mainMenuButton]);
+      await sendWithMenuButtons(from, `${requested.issues.slice(0, 4).join("\n")}\n\nNothing was added. ${BASKET_EXAMPLE}`, [orderInChatButton, basketButton, mainMenuButton]);
       return {handled: true};
     }
-    if (setMatch && (requested.items.length !== 1 || !cart.some((item) => item.productId === requested.items[0].product.id))) {
-      await sendWithMenuButtons(from, "To change a quantity, use “set” with one item already in your basket.", [basketButton, mainMenuButton]);
+    if (setMatch && (!requested.items.length || requested.items.some(({product}) => !cart.some(item => item.productId === product.id)))) {
+      await sendWithMenuButtons(from, `Use “set” with items already in your basket. ${BASKET_EXAMPLE.replace("Example: ", "Example: set ")}`, [basketButton, mainMenuButton]);
       return {handled: true};
     }
-    if (requested.items.some(({product}) => product.requiresQuote)) {
-      if (setMatch) {
-        await sendWithMenuButtons(from, "That item now needs a quote. Send the full list without “set” if you’d like the team to price it.", [basketButton, mainMenuButton]);
-        return {handled: true};
-      }
-      const customer = customerId ? await prisma.customer.findUnique({where: {id: customerId}, select: {name: true, buyerType: true}}) : null;
-      const items = requested.items.map(({product, quantity}) => `${quantity} ${product.unit} ${cartItemName(makeCartItem(product, quantity))}`).join("\n");
-      const request = await queueWhatsAppProductQuote(prisma, {messageId: input.messageId, buyerName: customer?.name || input.profileName || "WhatsApp buyer", buyerType: customer?.buyerType || "WhatsApp buyer", phone: from, items});
-      await sendWithMenuButtons(from, `We’ve sent your list to the team for one quote:\n\n${items}\n\nNo payment is due now.${cart.length ? " Your existing basket is unchanged." : ""}`, [basketButton, mainMenuButton])
-        .catch((error: unknown) => Sentry.captureException(error, {tags: {component: "whatsapp-product-quote-reply"}, extra: {requestId: request.id}}));
-      return {handled: true};
-    }
-    await applyBasketItems({from, customerId, cart, items: requested.items.map(({product, quantity}) => makeCartItem(product, quantity)), replace: Boolean(setMatch)});
-    return {handled: true};
-  }
-
-  if (session?.step === "awaiting_quantity" && session.pendingProductId) {
-    const quantity = parseBasketQuantity(body);
-
-    if (quantity === null) {
-      await sendWithMenuButtons(from, "Send a whole number, for example 2.", [browseButton, basketButton, mainMenuButton]);
-      return {handled: true};
-    }
-
-    const product = (await getLiveCatalogue()).find((item) => item.productIds.includes(session.pendingProductId!));
-
-    if (!product || product.requiresQuote) {
-      await upsertOrderSession({phone: from, step: "cart_review", cart, customerId});
-      await sendWithMenuButtons(from, product ? `${product.name} now needs a quote. Send its name and quantity to request one.` : "That item is no longer available. Choose another item.", [browseButton, basketButton, mainMenuButton]);
-      return {handled: true};
-    }
-
-    await applyBasketItems({from, customerId, cart, items: [makeCartItem(product, quantity)]});
+    await applyBasketItems({from, customerId, cart, items: requested.items.map(({product, quantity}) => reviewItem(product,quantity)), replace:Boolean(setMatch)});
     return {handled: true};
   }
 

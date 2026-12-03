@@ -1,0 +1,228 @@
+{
+  "version": "7.2",
+  "screens": [
+    {
+      "id": "ORDER",
+      "title": "Build your basket",
+      "terminal": true,
+      "success": true,
+      "data": {
+        "veg": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "p1",
+              "title": "Example product",
+              "description": "1 basket"
+            }
+          ]
+        },
+        "show_veg": {
+          "type": "boolean",
+          "__example__": true
+        },
+        "staples": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "p1",
+              "title": "Example product",
+              "description": "1 basket"
+            }
+          ]
+        },
+        "show_staples": {
+          "type": "boolean",
+          "__example__": true
+        },
+        "proteins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "p1",
+              "title": "Example product",
+              "description": "1 basket"
+            }
+          ]
+        },
+        "show_proteins": {
+          "type": "boolean",
+          "__example__": true
+        },
+        "herbs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "p1",
+              "title": "Example product",
+              "description": "1 basket"
+            }
+          ]
+        },
+        "show_herbs": {
+          "type": "boolean",
+          "__example__": true
+        },
+        "seasonal": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "p1",
+              "title": "Example product",
+              "description": "1 basket"
+            }
+          ]
+        },
+        "show_seasonal": {
+          "type": "boolean",
+          "__example__": true
+        },
+        "selection_token": {
+          "type": "string",
+          "__example__": "sample-token"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Select as many products as you like. Each selection is one selling unit. Review your basket before ordering."
+          },
+          {
+            "type": "Form",
+            "name": "basket",
+            "children": [
+              {
+                "type": "CheckboxGroup",
+                "name": "selected_veg",
+                "label": "Vegetables",
+                "data-source": "${data.veg}",
+                "visible": "${data.show_veg}",
+                "required": false
+              },
+              {
+                "type": "CheckboxGroup",
+                "name": "selected_staples",
+                "label": "Fruit & staples",
+                "data-source": "${data.staples}",
+                "visible": "${data.show_staples}",
+                "required": false
+              },
+              {
+                "type": "CheckboxGroup",
+                "name": "selected_proteins",
+                "label": "Meat, fish & eggs",
+                "data-source": "${data.proteins}",
+                "visible": "${data.show_proteins}",
+                "required": false
+              },
+              {
+                "type": "CheckboxGroup",
+                "name": "selected_herbs",
+                "label": "Herbs, spices & seeds",
+                "data-source": "${data.herbs}",
+                "visible": "${data.show_herbs}",
+                "required": false
+              },
+              {
+                "type": "CheckboxGroup",
+                "name": "selected_seasonal",
+                "label": "Other & seasonal",
+                "data-source": "${data.seasonal}",
+                "visible": "${data.show_seasonal}",
+                "required": false
+              },
+              {
+                "type": "Footer",
+                "label": "Review basket",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "veg": "${form.selected_veg}",
+                    "staples": "${form.selected_staples}",
+                    "proteins": "${form.selected_proteins}",
+                    "herbs": "${form.selected_herbs}",
+                    "seasonal": "${form.selected_seasonal}",
+                    "mode": "onefarm_multi_order_v1",
+                    "selection_token": "${data.selection_token}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

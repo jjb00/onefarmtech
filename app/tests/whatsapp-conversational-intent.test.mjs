@@ -4,7 +4,7 @@ import test from "node:test";
 import {buyerChatIntent, productsMentioned} from "../src/lib/whatsapp/chatIntent.ts";
 import {isExplicitWhatsAppSupport} from "../src/lib/whatsapp/supportAlertRules.ts";
 
-test("the website's order message opens the catalogue directly", () => {
+test("the website's order message is recognised as a shopping request", () => {
   assert.deepEqual(buyerChatIntent("Hi OneFarmTech, I'd like to place an order."), {kind: "catalogue"});
   assert.deepEqual(buyerChatIntent("What's available today?"), {kind: "catalogue"});
 });

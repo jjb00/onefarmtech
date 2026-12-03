@@ -48,6 +48,50 @@ test("a sale price on an explicitly mapped card is reported, not silently overwr
   assert.match(plan.review[0].issues.join(" "), /sale price/);
 });
 
+test("new listings label and credit representative photos without replacing existing descriptions", () => {
+  const representativePhoto = {credit: "Photographer", license: "CC BY 4.0", source: "https://example.invalid/source", licenseUrl: "https://creativecommons.org/licenses/by/4.0/"};
+  const config = readMappings({catalogueId: CATALOGUE_ID, products: {live: {imageUrl: photo, representativePhoto}}});
+  const plan = prepareCataloguePlan([rows[0]], config, []);
+  assert.match(plan.requests[0].data.description, /Representative photo; actual produce may vary/);
+  assert.match(plan.requests[0].data.description, /Photographer \(CC BY 4\.0\)/);
+  assert.match(plan.requests[0].data.description, /creativecommons\.org/);
+  const seen = {retailer_id: "oft-live", name: "Tomatoes", price: "15000 NGN"};
+  assert.deepEqual(prepareCataloguePlan([rows[0]], config, [seen]).requests, []);
+  assert.throws(() => readMappings({catalogueId: CATALOGUE_ID, products: {live: {imageUrl: photo, representativePhoto: {...representativePhoto, licenseUrl: undefined}}}}), /Invalid mapping/);
+});
+
+test("public estimates never override admin prices or conflicting variants", () => {
+  const unpriced = row("unknown", "Pineapples", {unit: "piece", basePrice: 0});
+  const config = readMappings({catalogueId: CATALOGUE_ID, products: {unknown: {imageUrl: photo,
+    marketEstimate: {amountNgn: 3000, unit: "piece", checkedOn: "2026-11-30", source: "https://example.invalid/market"}}}});
+  const plan = prepareCataloguePlan([unpriced], config, []);
+  const provisional = plan.requests[0].data;
+  assert.equal(provisional.price, "3000 NGN");
+  assert.equal(plan.review[0].priceSource, "market-estimate");
+  assert.match(provisional.description, /Indicative market price only/);
+  assert.deepEqual(prepareCataloguePlan([{...unpriced, unit: "box"}], config, []).requests, []);
+  assert.deepEqual(prepareCataloguePlan([unpriced, {...unpriced, id: "other", basePrice: 9000}], config, []).requests, []);
+  const published = {retailer_id: provisional.id, name: provisional.title, description: provisional.description, price: "3000 NGN", availability: "in stock", image_url: photo};
+  const adminConfirmed = {...unpriced, basePrice: 3300};
+  const updated = prepareCataloguePlan([adminConfirmed], config, [published]).requests[0];
+  assert.equal(updated.method, "UPDATE");
+  assert.equal(updated.data.price, "3300 NGN");
+  assert.doesNotMatch(updated.data.description, /Indicative market price/);
+  assert.equal(prepareCataloguePlan([adminConfirmed], config, [{...published, description: "manual copy"}]).requests[0].data.description, undefined);
+});
+
+test("an opted-in catalogue estimate can represent a disputed pack without updating admin or an older listing", () => {
+  const existing = {retailer_id: "legacy", name: "Red Cabbage", price: "3000 NGN", image_url: photo};
+  const records = [row("one", "Cabbage", {basePrice: 2000}), row("two", "Cabbage", {basePrice: 5000})];
+  const config = readMappings({catalogueId: CATALOGUE_ID, products: {one: {imageUrl: photo, separateFromLegacyTitle: "Red Cabbage", marketEstimate: {amountNgn: 3500, unit: "basket", referencePack: "5 kg basket", allowConflictingAdmin: true, source: "https://example.invalid/market", checkedOn: "2026-11-30"}}}});
+  const plan = prepareCataloguePlan(records, config, [existing]);
+  assert.deepEqual(plan.requests.map(({method,data}) => [method,data.id,data.price]), [["CREATE", "oft-one", "3500 NGN"]]);
+  assert.match(plan.requests[0].data.title, /5 kg basket price reference/);
+  assert.match(plan.requests[0].data.description, /confirms the actual selling unit before payment/);
+  assert.deepEqual(prepareCataloguePlan(records, config, [existing, {...existing, retailer_id: "unknown", name: "Imported Cabbage"}]).requests, []);
+  assert.equal(prepareCataloguePlan([{...records[0], basePrice: 4000}], config, []).requests[0].data.price, "4000 NGN");
+});
+
 test("Meta preview follows only its own endpoint and the writer disallows deletion and upsert", async () => {
   const calls = [];
   const client = makeMetaClient({token: "mock-secret", fetcher: async (url, init) => {

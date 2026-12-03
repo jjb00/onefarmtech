@@ -3,7 +3,7 @@ import {emailTemplates} from "@/lib/email/templates";
 import {recordOperationalEvent} from "@/lib/operationalEvents";
 import {basketButton, mainMenuButton, sendWithMenuButtons} from "./menuControls";
 import {getOrderSession, upsertOrderSession} from "./orderSession";
-import {isExplicitWhatsAppSupport, supportAlertKey, supportConversationPath} from "./supportAlertRules";
+import {isExplicitWhatsAppSupport, isExportEnquiry, supportAlertKey, supportConversationPath} from "./supportAlertRules";
 
 type InboundSupportReference = {recordType: "BuyerMessage" | "ContactEnquiry"; recordId: string};
 
@@ -17,6 +17,7 @@ export async function handleWhatsAppSupport(input: {
 }) {
   const {from, body, message, customerId, inbound} = input;
   if (isExplicitWhatsAppSupport(message, body)) {
+    const exporting = isExportEnquiry(body);
     const session = input.session === undefined ? await getOrderSession(from) : input.session;
     await upsertOrderSession({phone: from, step: "awaiting_support_details", customerId, cart: session?.cart || []});
     const url = getEmailBaseUrl() + supportConversationPath(inbound.recordType, inbound.recordId);
@@ -29,7 +30,9 @@ export async function handleWhatsAppSupport(input: {
         relatedId: inbound.recordId,
         content: emailTemplates.whatsappSupport(url),
       }),
-      sendWithMenuButtons(from, "Your request is in the support queue. Tell us what you need help with, and include your order number if you have one. The team will reply here.", [mainMenuButton, ...(session?.cart.length ? [basketButton] : [])]),
+      sendWithMenuButtons(from, exporting
+        ? "Thanks for contacting OneFarmTech about exports. Tell us whether you’re buying or supplying, the products and quantities, and the destination or farm location. Our team will reply here."
+        : "Your request is in the support queue. Tell us what you need help with, and include your order number if you have one. The team will reply here.", [mainMenuButton, ...(session?.cart.length ? [basketButton] : [])]),
     ]);
     if (alert.status === "rejected" || !alert.value.some((result) => result.ok || result.status === "RateLimited")) {
       await recordOperationalEvent({category: "WhatsApp support", summary: "The support email alert did not go through. The WhatsApp request is still in the staff queue.", relatedType: inbound.recordType, relatedId: inbound.recordId});
@@ -42,7 +45,7 @@ export async function handleWhatsAppSupport(input: {
 
   const session = input.session;
   if (!session || !["awaiting_support_details", "waiting_for_support"].includes(session.step) || message.type === "interactive" ||
-    /^(?:hi|hello|hey|menu|start|restart|good morning|good afternoon|good evening|(?:view )?basket)[!.]?$/i.test(body)) return false;
+    /^(?:hi|hello|hey|menu|start|restart|good morning|good afternoon|good evening|browse\s*&\s*order|(?:view )?basket)[!.]?$/i.test(body)) return false;
 
   if (session.step === "awaiting_support_details" && message.type === "text" && body) {
     await upsertOrderSession({phone: from, step: "waiting_for_support", customerId, cart: session.cart});

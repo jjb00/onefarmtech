@@ -53,7 +53,8 @@ test("support email opens the correct staff conversation without copying the cha
 test("the webhook routes support before order-status replies and guided ordering", () => {
   const hook = source("app/api/whatsapp/webhook/route.ts");
   const handler = hook.slice(hook.indexOf("export async function POST"));
-  assert.ok(handler.indexOf("if (inboundLog.duplicate) continue") < handler.indexOf("await handleWhatsAppSupport"));
+  assert.match(handler, /if \(inboundLog.duplicate && !isDirectOrder\) continue/);
+  assert.ok(handler.indexOf("if (inboundLog.duplicate && !isDirectOrder) continue") < handler.indexOf("await handleWhatsAppSupport"));
   assert.ok(handler.indexOf("await handleWhatsAppSupport") < handler.indexOf("await handleInteractiveOrderingMessage"));
   assert.match(source("lib/whatsapp/supportHandoff.ts"), /group: "support"/);
   assert.match(source("lib/whatsapp/supportHandoff.ts"), /step: "awaiting_support_details"[\s\S]*?cart: session\?\.cart/);
@@ -62,7 +63,7 @@ test("the webhook routes support before order-status replies and guided ordering
 test("customer menu and recovery paths have buttons and do not ask buyers to type menu", () => {
   const orderFlow = source("lib/whatsapp/interactiveOrdering.ts");
   assert.doesNotMatch(orderFlow, /reply [^\n]{0,4}menu/i);
-  assert.match(orderFlow, /interactiveReplyId === mainMenuButton.id[\s\S]{0,240}cart: session.cart/);
+  assert.match(orderFlow, /interactiveReplyId === mainMenuButton.id[\s\S]{0,240}sendMainMenu\(from, undefined, Boolean\(session\?\.cart.length\)\)/);
   assert.match(orderFlow, /interactiveReplyId === "menu_track"/);
   assert.match(source("lib/whatsapp/statusReply.ts"), /\[supportButton, mainMenuButton\]/);
 });
